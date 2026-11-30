@@ -15,6 +15,8 @@ FORBIDDEN = {
     # submissions 的学生历史和详情还在读 review 的评语，是已知的反向依赖，以后挪到读模型里。
     "submissions": ("teacher", "ai"),
     "learner": ("assignments", "submissions", "review", "teacher"),
+    # 课堂只转发消息：不认识作业、提交、批改与学情。
+    "live": ("assignments", "submissions", "review", "teacher", "ai", "learner"),
 }
 
 

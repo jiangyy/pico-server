@@ -32,6 +32,10 @@ from picopg.server.drafts.protocol import DraftLogRule
 from picopg.server.learner import LearnerProfiles
 from picopg.server.lessons import LessonIndex
 from picopg.server.lessons.http import dispatch_lessons
+from picopg.server.live.broker import Broker
+from picopg.server.live.http import dispatch_live
+from picopg.server.live.runs import LessonRuns
+from picopg.server.live.service import LiveService
 from picopg.server.drafts.worker import DraftRequestConsumer, draft_request_logs, is_draft_request_log
 from picopg.server.playgrounds.http import dispatch_playground
 from picopg.server.playgrounds.packages import FilePackageStore, PackageAdapter
@@ -164,6 +168,8 @@ class PicoPGHttpServer(ReplicaHttpServer):
             (principal.principal_id for principal in (*sessions, *accounts)),
         )
         self.assignments = AssignmentService(self, self.class_rosters.directory, self.playgrounds.catalog)
+        # 课堂的在线状态与消息只在内存里：实时上课要求 picopg 单进程运行。
+        self.live = LiveService(LessonRuns(self), Broker(), self.class_rosters.directory, self.playgrounds.catalog)
         worker_bindings = dict(self.bindings)
         request_logs = tuple(
             sorted(
@@ -245,6 +251,8 @@ class PicoRequestHandler(ReplicaRequestHandler):
         if dispatch_classroom(self, path):
             return
         if dispatch_teacher_assignments(self, path):
+            return
+        if dispatch_live(self, path):
             return
         if dispatch_teacher(self, path):
             return
