@@ -223,6 +223,8 @@ class AssignmentHttpTest(unittest.TestCase):
                 [overview] = listed["assignments"]
                 self.assertEqual([item["status"] for item in overview["students"]], ["missing", "missing"])
                 self.assertEqual(_call(base, "/api/v1/teacher/assignments", "t2-token")[1], {"assignments": []})
+                self.assertEqual(_call(base, "/api/v1/teacher/courses", "t1-token"), (200, {"courses": []}))
+                self.assertEqual(_call(base, "/api/v1/teacher/courses", "t2-token")[0], 401)
 
                 authorization = server.log_authorization
                 self.assertEqual(authorization.access(AuthenticatedReplica("s1", "device"), feed_log_id("s1")), "read")
