@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from picopg.server.common.reads import PaginationStalled, read_all
 from picopg.server.submissions.logs import is_request_log, request_scope, result_log
@@ -25,6 +25,11 @@ class Submission(SubmissionRequest):
     status: str
     tag: str | None = None
     message: str | None = None
+    # 回执：服务器收到的时间，按哪份作业 Revision 收、是否迟交；被拒时的原因码。
+    received_at: str | None = field(default=None, kw_only=True)
+    assignment_revision: str | None = field(default=None, kw_only=True)
+    late: bool = field(default=False, kw_only=True)
+    code: str | None = field(default=None, kw_only=True)
 
 class SubmissionReader:
     def __init__(self, store: ReplicaLogStore) -> None:
@@ -124,10 +129,11 @@ class SubmissionReader:
         principal_id, replica_id = decoded.principal_id, decoded.replica_id
         submission_id, playground_id = decoded.submission_id, decoded.playground_id
         revision = decoded.revision
+        request = {"submitted_at": decoded.submitted_at, "assignment_id": decoded.assignment_id}
         if result is None:
             return Submission(
                 decoded.request, principal_id, replica_id, submission_id,
-                playground_id, revision, "requested", submitted_at=decoded.submitted_at,
+                playground_id, revision, "requested", **request,
             )
         result_data = result.data
         if not isinstance(result_data, Mapping):
@@ -136,12 +142,13 @@ class SubmissionReader:
         if kind == "submission.failed":
             return Submission(
                 decoded.request, principal_id, replica_id, submission_id,
-                playground_id, revision, "failed", submitted_at=decoded.submitted_at,
+                playground_id, revision, "failed", **request,
                 message=require_non_blank_text(
                     result_data.get("message"),
                     "message",
                     error_type=SubmissionError,
                 ),
+                code=_optional_text(result_data.get("code"), "code"),
             )
         if kind != "submission.completed":
             raise SubmissionError("Submission result type is invalid")
@@ -157,13 +164,49 @@ class SubmissionReader:
             raise SubmissionError("Submission result names another Revision")
         return Submission(
             decoded.request, principal_id, replica_id, submission_id,
-            playground_id, revision, "completed", submitted_at=decoded.submitted_at,
+            playground_id, revision, "completed", **request,
             tag=require_non_blank_text(
                 result_data.get("tag"),
                 "tag",
                 error_type=SubmissionError,
             ),
+            **_receipt(result_data, decoded.assignment_id),
         )
+
+
+def _receipt(data: Mapping[str, object], assignment_id: str | None) -> dict[str, object]:
+    receipt: dict[str, object] = {"received_at": _optional_text(data.get("receivedAt"), "receivedAt")}
+    if assignment_id is None:
+        return receipt
+    assignment = data.get("assignment")
+    if not isinstance(assignment, Mapping) or assignment.get("id") != assignment_id:
+        raise SubmissionError("Submission result names another Assignment")
+    late = data.get("late")
+    if not isinstance(late, bool):
+        raise SubmissionError("Submission result must say whether it is late")
+    receipt["assignment_revision"] = require_non_blank_text(
+        assignment.get("revision"), "assignment.revision", error_type=SubmissionError
+    )
+    receipt["late"] = late
+    return receipt
+
+
+def _optional_text(value: object, name: str) -> str | None:
+    return None if value is None else require_non_blank_text(value, name, error_type=SubmissionError)
+
+
+def distinct(submissions: Iterable[Submission]) -> tuple[Submission, ...]:
+    """同一份作业交了同一版代码（连点两次、两台设备各交一次）只算一份：留最早的那次。"""
+    seen: set[tuple[str, str, Position]] = set()
+    kept: list[Submission] = []
+    for item in submissions:
+        if item.status == "completed" and item.assignment_id is not None:
+            key = (item.principal_id, item.assignment_id, item.revision)
+            if key in seen:
+                continue
+            seen.add(key)
+        kept.append(item)
+    return tuple(kept)
 
 
 def _result_request(record: ReplicatedRecord) -> Position:

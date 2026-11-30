@@ -10,6 +10,7 @@ from picopg.server.ai import CourseAgent, CourseDiagnose, CourseFollow, CourseHi
 from picopg.server.ai.access import AiAccess
 from picopg.server.ai.budget import AiBudget
 from picopg.server.ai.http import dispatch_ai
+from picopg.server.assignments.service import AssignmentService
 from picopg.server.analysis import LearningAnalysisLogRule
 from picopg.server.auth.http import dispatch_session
 from picopg.server.auth.limiter import LoginLimiter
@@ -161,6 +162,7 @@ class PicoPGHttpServer(ReplicaHttpServer):
             self,
             (principal.principal_id for principal in (*sessions, *accounts)),
         )
+        self.assignments = AssignmentService(self, self.class_rosters.directory, self.playgrounds.catalog)
         worker_bindings = dict(self.bindings)
         request_logs = tuple(
             sorted(
@@ -188,6 +190,7 @@ class PicoPGHttpServer(ReplicaHttpServer):
                 submission_logs,
                 submission_tag_writer,
                 lambda log_id, head: self.broadcast(log_id, head),
+                assignment=self.assignments.latest,
             )
             consumers.append(self.submission_consumer)
         # 草稿与提交各一个线程：提交要跑 git，不能让正在编辑的学生排在它后面。

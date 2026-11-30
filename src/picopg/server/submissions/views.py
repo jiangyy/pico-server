@@ -22,6 +22,21 @@ def summary_value(submission: Submission) -> dict[str, object]:
         value["tag"] = submission.tag
     if submission.message is not None:
         value["message"] = submission.message
+    value.update(receipt_value(submission))
+    return value
+
+
+def receipt_value(submission: Submission) -> dict[str, object]:
+    value: dict[str, object] = {}
+    if submission.received_at is not None:
+        value["receivedAt"] = submission.received_at
+    if submission.assignment_id is not None:
+        value["assignmentId"] = submission.assignment_id
+        if submission.status == "completed":
+            value["assignmentRevision"] = submission.assignment_revision
+            value["late"] = submission.late
+    if submission.code is not None:
+        value["code"] = submission.code
     return value
 
 

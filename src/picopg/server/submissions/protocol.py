@@ -26,6 +26,8 @@ class SubmissionRequest:
     revision: Position
     # 学生的设备发起提交的时间，随请求不可变；这个字段加入之前的旧请求没有。
     submitted_at: str | None = field(default=None, kw_only=True)
+    # 交的是哪份作业；不带作业的课程提交没有。
+    assignment_id: str | None = field(default=None, kw_only=True)
 
 
 def decode_request(record: ReplicatedRecord) -> SubmissionRequest:
@@ -47,9 +49,13 @@ def decode_request(record: ReplicatedRecord) -> SubmissionRequest:
     )
     if revision not in record.requires:
         raise SubmissionError("Submission does not require its Revision")
+    assignment = data.get("assignmentId")
     return SubmissionRequest(
         record.position, principal_id, replica_id, submission_id, playground_id, revision,
         submitted_at=optional_time(data.get("submittedAt"), "submittedAt", error_type=SubmissionError),
+        assignment_id=None if assignment is None else require_non_blank_text(
+            assignment, "assignmentId", error_type=SubmissionError
+        ),
     )
 
 

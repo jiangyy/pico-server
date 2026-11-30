@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from picopg.server.assignments.protocol import feed_log_id
 from picopg.server.common.ids import decode_component, encode_component
 
 
@@ -15,6 +16,9 @@ class SubmissionLogRule:
         replicas: frozenset[str],
         log_id: str,
     ) -> str | None:
+        # 交作业的人能读自己的作业 Feed；它由 Server 单写。
+        if log_id == feed_log_id(principal_id):
+            return "read"
         parts = log_id.split("/")
         if (
             len(parts) != 5

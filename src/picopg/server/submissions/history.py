@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from picopg.server.review.comments import CommentPublisher
-from picopg.server.submissions.reader import SubmissionReader
+from picopg.server.submissions.reader import SubmissionReader, distinct
+from picopg.server.submissions.views import receipt_value
 
 
 def history_value(
@@ -11,7 +12,7 @@ def history_value(
 ) -> dict[str, object]:
     comments_by_draft = {}
     values = []
-    for submission in submissions.list_for(principal_id):
+    for submission in distinct(submissions.list_for(principal_id)):
         draft_comments = comments_by_draft.setdefault(
             submission.playground_id,
             comments.comments(submission.principal_id, submission.playground_id),
@@ -33,5 +34,6 @@ def history_value(
             value["tag"] = submission.tag
         if submission.message is not None:
             value["message"] = submission.message
+        value.update(receipt_value(submission))
         values.append(value)
     return {"submissions": values}

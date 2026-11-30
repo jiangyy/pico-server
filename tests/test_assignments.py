@@ -1,0 +1,184 @@
+"""Assignments: publish and change Revisions, judge Submissions against them, and the teacher's overview."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from picopg.server.assignments.protocol import feed_log_id
+from picopg.server.assignments.service import AssignmentConflict, AssignmentNotFound, AssignmentService
+from picopg.server.classroom.roster import ClassRoster, TeachingDirectory
+from picopg.server.common.reads import read_all
+from picopg.server.drafts.protocol import revision_log_id
+from picopg.server.playgrounds.releases import PlaygroundRelease
+from picopg.server.submissions.history import history_value
+from picopg.server.submissions.reader import SubmissionReader
+from picopg.server.submissions.receipt import counted_at
+from picopg.server.submissions.worker import SubmissionRequestConsumer
+from picopg.server.teacher.views import assignment_overview
+from picopg.replica import ReplicatedRecord, record_id_of
+from picopg.replica.file_store import FileReplicaLogStore
+
+DUE = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)
+RELEASES = (PlaygroundRelease("hanoi", "v1", "application/zip", "汉诺塔"),)
+
+
+def _record(log_id, parent, requires, data):
+    return ReplicatedRecord(record_id_of(log_id, parent, requires, data), log_id, parent, requires, data)
+
+
+def _iso(value: datetime) -> str:
+    return value.isoformat().replace("+00:00", "Z")
+
+
+class _Server:
+    def __init__(self, store) -> None:
+        self.store = store
+
+    def append_and_broadcast(self, log_id, expected_head, records):
+        return self.store.append(log_id, expected_head, records)
+
+
+class _Tags:
+    def create(self, *, idempotency_key, submission_id, playground_id, revision, source) -> str:
+        return f"tag-{submission_id}"
+
+
+class _Clock:
+    def __init__(self, now: datetime) -> None:
+        self.now = now
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+def _directory(students=("s1", "s2")) -> TeachingDirectory:
+    return TeachingDirectory((ClassRoster("c1", frozenset({"t1"}), frozenset(students)),))
+
+
+def _submit(store, student: str, assignment_id: str | None, submitted_at: datetime, source: str = "print(1)\n"):
+    """在学生的设备上存一版代码并请求提交；返回请求日志。"""
+    revisions = revision_log_id(student, "hanoi", "device")
+    parent = store.head(revisions)
+    revision = _record(revisions, parent, (), {
+        "type": "draft.revised", "draftId": "hanoi", "replicaId": "device", "source": source,
+        "base": None if parent is None else parent.to_value(),
+    })
+    assert store.append(revisions, parent, (revision,)).kind == "accepted"
+    return _request(store, student, revision.position, assignment_id, submitted_at)
+
+
+def _request(store, student, revision, assignment_id, submitted_at):
+    requests = f"principal/{student}/submission/device/requests"
+    head = store.head(requests)
+    data = {
+        "type": "submission.requested", "submissionId": f"{student}-{_iso(submitted_at)}-{head}",
+        "playgroundId": "hanoi", "revision": revision.to_value(), "submittedAt": _iso(submitted_at),
+        **({} if assignment_id is None else {"assignmentId": assignment_id}),
+    }
+    assert store.append(requests, head, (_record(requests, head, (revision,), data),)).kind == "accepted"
+    return requests
+
+
+class AssignmentTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.store = FileReplicaLogStore(Path(self.temporary.name) / "replica")
+        self.clock = _Clock(DUE - timedelta(hours=2))
+        self.service = AssignmentService(_Server(self.store), _directory, lambda: RELEASES, self.clock)
+
+    def tearDown(self) -> None:
+        self.temporary.cleanup()
+
+    def _publish(self, **fields):
+        return self.service.publish("t1", {
+            "classId": "c1", "playgroundId": "hanoi", "title": "汉诺塔第一题", "dueAt": _iso(DUE), **fields,
+        })
+
+    def _judge(self, received: datetime):
+        logs = tuple(sorted({log for log in self.store.log_ids() if log.endswith("/requests")}))
+        self.clock.now = received
+        consumer = SubmissionRequestConsumer(self.store, logs, _Tags(), assignment=self.service.latest, clock=self.clock)
+        consumer.run_once()
+        return SubmissionReader(self.store).list()
+
+    def test_publishing_snapshots_the_roster_and_writes_each_students_feed(self) -> None:
+        published = self._publish(instructions="三个盘子")
+        self.assertEqual(published.assignees, ("s1", "s2"))
+        self.assertEqual(published.version_id, "v1")
+        for student in ("s1", "s2"):
+            [entry] = read_all(self.store, feed_log_id(student))
+            self.assertEqual(entry.data["assignmentId"], published.assignment_id)
+            self.assertEqual(entry.data["revision"], published.revision)
+            self.assertNotIn("assignees", entry.data)
+        with self.assertRaises(AssignmentNotFound):
+            self.service.publish("t2", {"classId": "c1", "playgroundId": "hanoi", "title": "x"})
+
+    def test_two_open_assignments_on_one_course_are_refused(self) -> None:
+        first = self._publish(closesAt=_iso(DUE))
+        with self.assertRaises(AssignmentConflict):
+            self._publish()
+        # 接收窗不重叠就可以：第一份关了以后再开第二份。
+        self._publish(opensAt=_iso(DUE), dueAt=_iso(DUE + timedelta(days=1)))
+        with self.assertRaises(AssignmentConflict):
+            self.service.revise("t1", first.assignment_id, {"closesAt": None})
+
+    def test_device_time_counts_within_the_grace_period(self) -> None:
+        self.assertEqual(counted_at(_iso(DUE), DUE + timedelta(minutes=20)), DUE)
+        self.assertEqual(counted_at(_iso(DUE), DUE + timedelta(hours=2)), DUE + timedelta(hours=2))
+        self.assertEqual(counted_at(_iso(DUE + timedelta(hours=1)), DUE), DUE)
+        self.assertEqual(counted_at(None, DUE), DUE)
+
+    def test_receipts_say_late_closed_and_not_assigned(self) -> None:
+        published = self._publish(closesAt=_iso(DUE + timedelta(days=1)))
+        before_due = DUE - timedelta(minutes=5)
+        # s1 断网时按时交，截止后 20 分钟才连上：不算迟交。
+        _submit(self.store, "s1", published.assignment_id, before_due)
+        self._judge(DUE + timedelta(minutes=20))
+        # s2 也是截止前交，但三小时后才到：设备时间超出宽限期，按收到的时间算迟交。
+        _submit(self.store, "s2", published.assignment_id, before_due)
+        receipts = {item.principal_id: item for item in self._judge(DUE + timedelta(hours=3))}
+        on_time, late = receipts["s1"], receipts["s2"]
+        self.assertEqual((on_time.status, on_time.late, on_time.assignment_revision), ("completed", False, published.revision))
+        self.assertEqual((late.status, late.late, late.received_at), ("completed", True, "2026-12-01T11:00:00.000Z"))
+
+        closed = DUE + timedelta(days=2)
+        _submit(self.store, "s1", published.assignment_id, closed, "print(2)\n")
+        _submit(self.store, "s3", published.assignment_id, closed)
+        rejected = [item for item in self._judge(closed) if item.status == "failed"]
+        self.assertEqual(sorted(item.code for item in rejected), ["assignment.closed", "assignment.not_assigned"])
+
+    def test_the_current_revision_judges_a_submission_already_on_its_way(self) -> None:
+        published = self._publish()
+        _submit(self.store, "s1", published.assignment_id, DUE + timedelta(hours=1))
+        # 学生交得晚了一小时；老师在它到达之前把截止时间延后一天。
+        changed = self.service.revise("t1", published.assignment_id, {"dueAt": _iso(DUE + timedelta(days=1))})
+        [receipt] = self._judge(DUE + timedelta(hours=1))
+        self.assertEqual((receipt.late, receipt.assignment_revision), (False, changed.revision))
+        self.assertEqual(len(read_all(self.store, feed_log_id("s1"))), 2)
+
+    def test_the_same_code_handed_in_twice_counts_once(self) -> None:
+        published = self._publish()
+        requests = _submit(self.store, "s1", published.assignment_id, DUE - timedelta(hours=1))
+        revision = read_all(self.store, requests)[0].requires[0]
+        _request(self.store, "s1", revision, published.assignment_id, DUE - timedelta(minutes=59))
+        self.assertEqual(len(self._judge(DUE - timedelta(minutes=59))), 2)
+
+        class _NoComments:
+            def comments(self, principal_id, draft_id):
+                return ()
+
+        history = history_value(SubmissionReader(self.store), _NoComments(), "s1")["submissions"]
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["assignmentId"], published.assignment_id)
+        overview = assignment_overview(published, SubmissionReader(self.store).list(), lambda _item: False)
+        self.assertEqual(
+            [(item["principalId"], item["status"], item["attempts"]) for item in overview["students"]],
+            [("s1", "submitted", 1), ("s2", "missing", 0)],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

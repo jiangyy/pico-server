@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from datetime import datetime, timezone
 from threading import Lock
 from typing import Protocol
 
 from picopg.server.common.reads import read_after, read_all
+from picopg.server.assignments.model import AssignmentRevision
+from picopg.server.assignments.protocol import time_value
 from picopg.server.common.workers import Retry
 from picopg.server.submissions.logs import is_request_log, result_log
 from picopg.server.submissions.protocol import decode_request, read_source
+from picopg.server.submissions.receipt import judge
 from picopg.server.common.validation import require_non_blank_text
 from picopg.replica import Position, ReplicaLogStore, ReplicatedRecord, record_id_of
 
@@ -31,6 +35,8 @@ class SubmissionRequestConsumer:
         request_logs: tuple[str, ...],
         tags: SubmissionTagWriter,
         on_result: Callable[[str, Position], None] | None = None,
+        assignment: Callable[[str], AssignmentRevision | None] = lambda _id: None,
+        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ) -> None:
         if len(set(request_logs)) != len(request_logs):
             raise ValueError("request_logs must be unique")
@@ -41,6 +47,8 @@ class SubmissionRequestConsumer:
         self._lock = Lock()
         self._tags = tags
         self._on_result = on_result or (lambda _log_id, _head: None)
+        self._assignment = assignment
+        self._clock = clock
         # 每个请求日志：处理到哪一条请求、结果日志的头（只有这里写它）。第一次看到时从结果日志里重建。
         self._cursors: dict[str, Position | None] = {}
         self._heads: dict[str, Position | None] = {}
@@ -111,14 +119,21 @@ class SubmissionRequestConsumer:
         try:
             return self._complete(request)
         except ValueError as error:
+            code = getattr(error, "code", None)
             return ({
                 "type": "submission.failed",
                 "request": request.position.to_value(),
                 "message": str(error) or "Submission is invalid",
+                **({} if code is None else {"code": code}),
             }, ())
 
     def _complete(self, request: ReplicatedRecord) -> tuple[Mapping[str, object], tuple[Position, ...]]:
         submission = decode_request(request)
+        # 收到的时刻按 worker 处理它的时间算：平时只差几毫秒，积压时会偏晚，宽限期兜住这一段。
+        received = self._clock()
+        receipt: dict[str, object] = {"receivedAt": time_value(received)}
+        if submission.assignment_id is not None:
+            receipt.update(judge(submission, self._assignment(submission.assignment_id), received))
         source = read_source(self._store, submission)
         tag = self._tags.create(
             idempotency_key=f"{request.log_id}:{request.id}",
@@ -135,6 +150,7 @@ class SubmissionRequestConsumer:
             "request": request.position.to_value(),
             "revision": submission.revision.to_value(),
             "tag": tag,
+            **receipt,
         }, (submission.revision,))
 
 
