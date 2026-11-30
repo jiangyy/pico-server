@@ -51,6 +51,86 @@ def rows(profile):
 
 
 class ProfileRulesTest(unittest.TestCase):
+    def test_problem_trace_moves_from_met_to_taught_then_independent(self) -> None:
+        profile = profile_of([
+            evidence({"kind": "coach.episode", "outcome": "ghost", "gap": "expression", "concept": "for",
+                      "method": "explain", "depth": "code", "moves": 1, "waitedMs": 5000},
+                     "2026-11-01T10:00:00Z", course="sudoku"),
+            evidence({"kind": "coach.episode", "outcome": "hint", "gap": "expression", "concept": "for",
+                      "method": "explain", "depth": "explain", "moves": 2, "waitedMs": 3000},
+                     "2026-11-01T10:05:00Z", course="sudoku"),
+            evidence({"kind": "problem.ended", "outcome": "solved", "attempts": 2, "activeMs": 30_000},
+                     "2026-11-02T10:00:00Z", course="practice-for"),
+        ], {**KNOWLEDGE, "courses": {**KNOWLEDGE["courses"], "practice-for": ["for"]}})
+        row = rows(profile)["for"]
+        self.assertEqual(row["state"], "independent")
+        self.assertEqual(row["anchor"], {"course": "sudoku", "at": "2026-11-01T10:05:00.000Z"})
+        self.assertEqual([item["outcome"] for item in row["taught"]], ["ghost", "hint"])
+        self.assertEqual(profile["pace"], {
+            "waitedMs": 4000,
+            "methods": {"explain": {"hint": 1, "total": 2}},
+        })
+        course_piece = for_course(profile, "practice-for", {**KNOWLEDGE, "courses": {**KNOWLEDGE["courses"], "practice-for": ["for"]}}, datetime.now(timezone.utc))
+        self.assertNotIn("state", course_piece["concepts"][0], "prompt integration belongs to step three")
+
+    def test_ghost_answer_and_same_course_solution_do_not_count_as_independent(self) -> None:
+        history = [
+            evidence({"kind": "coach.episode", "outcome": outcome, "concept": "recursion", "method": "answer"},
+                     f"2026-11-01T10:0{index}:00Z", course="hanoi")
+            for index, outcome in enumerate(("ghost", "answer"))
+        ]
+        history.append(evidence({"kind": "problem.ended", "outcome": "solved"}, "2026-11-01T11:00:00Z", course="hanoi"))
+        self.assertEqual(rows(profile_of(history, KNOWLEDGE))["recursion"]["state"], "met")
+
+    def test_a_later_struggle_moves_independent_back_to_the_taught_state(self) -> None:
+        knowledge = {**KNOWLEDGE, "courses": {**KNOWLEDGE["courses"], "practice-for": ["for"]}}
+        history = [
+            evidence({"kind": "coach.episode", "outcome": "hint", "concept": "for"}, "2026-11-01T10:00:00Z"),
+            evidence({"kind": "problem.ended", "outcome": "solved"}, "2026-11-02T10:00:00Z", course="practice-for"),
+            evidence({"kind": "coach.episode", "outcome": "self", "concept": "for"}, "2026-11-03T10:00:00Z", course="hanoi"),
+        ]
+        self.assertEqual(rows(profile_of(history, knowledge))["for"]["state"], "taught")
+
+    def test_lacks_are_mapped_to_concepts_and_unknown_ones_are_kept(self) -> None:
+        profile = profile_of([
+            evidence({"kind": "coach.lacks", "lacks": [
+                {"what": "不知道 range 的终点", "seen": ["range(n - 1)"]},
+                {"what": "没想到先画一张图", "seen": []},
+            ]}, "2026-11-01T10:00:00Z"),
+            evidence({"kind": "coach.lacks", "lacks": [
+                {"what": "不知道 range 的终点", "seen": ["range(n)"]},
+            ]}, "2026-11-02T10:00:00Z", course="hanoi"),
+        ], KNOWLEDGE)
+        self.assertEqual(rows(profile)["for"]["state"], "met")
+        self.assertEqual(rows(profile)["for"]["lacks"], [{
+            "what": "不知道 range 的终点", "count": 2, "course": "hanoi",
+            "last": "2026-11-02T10:00:00.000Z", "seen": ["range(n)"],
+        }])
+        self.assertEqual(profile["lacks"], [{
+            "what": "没想到先画一张图", "count": 1, "course": "sudoku",
+            "last": "2026-11-01T10:00:00.000Z", "seen": [],
+        }])
+
+    def test_latest_problem_per_course_is_unfinished_until_a_later_solution(self) -> None:
+        unfinished = evidence({
+            "kind": "problem.ended", "outcome": "unfinished", "idea": "先递归搬上面的盘子", "attempts": 3,
+            "activeMs": 42_000, "open": {"concept": "recursion", "gap": "plan", "method": "demo", "depth": "explain", "moves": 2},
+        }, "2026-11-01T10:00:00Z", course="hanoi")
+        solved = evidence({"kind": "problem.ended", "outcome": "solved"}, "2026-11-02T10:00:00Z", course="hanoi")
+        self.assertEqual(profile_of([unfinished], KNOWLEDGE)["unfinished"], [{
+            "course": "hanoi", "at": "2026-11-01T10:00:00.000Z", "idea": "先递归搬上面的盘子",
+            "attempts": 3, "activeMs": 42_000,
+            "open": {"concept": "recursion", "gap": "plan", "method": "demo", "depth": "explain", "moves": 2},
+        }])
+        self.assertEqual(profile_of([solved, unfinished], KNOWLEDGE)["unfinished"], [], "late-arriving older evidence cannot reopen it")
+
+    def test_problem_trace_is_independent_of_device_arrival_order(self) -> None:
+        knowledge = {**KNOWLEDGE, "courses": {**KNOWLEDGE["courses"], "practice-for": ["for"]}}
+        first = evidence({"kind": "coach.episode", "outcome": "hint", "concept": "for", "method": "explain"},
+                         "2026-11-01T10:00:00Z")
+        later = evidence({"kind": "problem.ended", "outcome": "solved"}, "2026-11-02T10:00:00Z", course="practice-for")
+        self.assertEqual(profile_of([first, later], knowledge), profile_of([later, first], knowledge))
+
     def test_coach_episodes_count_per_concept_without_changing_mastery(self) -> None:
         profile = profile_of([
             evidence({"kind": "coach.episode", "outcome": "resolved", "gap": "base", "concept": "recursion", "target": "if n == 0"}, course="hanoi"),
@@ -172,6 +252,24 @@ class ProfileRulesTest(unittest.TestCase):
 
 
 class BoundedLearnerTest(unittest.TestCase):
+    def test_distilled_trace_memory_is_bounded(self) -> None:
+        knowledge = {**KNOWLEDGE, "courses": {f"course-{index}": ["for"] for index in range(100)}}
+        learner = Learner(knowledge)
+        for index in range(1000):
+            course = f"course-{index % 100}"
+            at = f"2026-11-{index % 28 + 1:02d}T{index % 24:02d}:{index % 60:02d}:00Z"
+            learner.feed(evidence({
+                "kind": "coach.episode", "outcome": "hint", "concept": "for", "method": "explain",
+                "waitedMs": index,
+            }, at, course=course))
+            learner.feed(evidence({"kind": "coach.lacks", "lacks": [{"what": f"range gap {index}", "seen": []}]}, at, course=course))
+            learner.feed(evidence({"kind": "problem.ended", "outcome": "unfinished"}, at, course=course))
+        self.assertLessEqual(len(learner.states["for"].encounters), 50)
+        self.assertEqual(len(learner.states["for"].teaching), 3)
+        self.assertEqual(len(learner.lacks), 200)
+        self.assertEqual(len(learner.waits), 200)
+        self.assertEqual(len(learner.problems), 50)
+
     def test_memory_stays_bounded_however_long_a_student_learns(self) -> None:
         learner = Learner(KNOWLEDGE)
         for index in range(10_000):

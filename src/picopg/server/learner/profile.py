@@ -22,7 +22,19 @@ OUTCOMES_KEPT = 10
 STEPS_KEPT = 200
 OPEN_TRACKED = 50
 ACTIVITY_KEPT = 100
+TEACHING_KEPT = 3
+LACKS_KEPT = 5
+LACK_EVENTS_KEPT = 200
+PACE_KEPT = 200
+COURSES_TRACKED = 50
 ACTIVITY_KINDS = ("ai.question", "ai.answer", "ai.practice", "script.prediction")
+EPISODE_OUTCOMES = {
+    "self": "self", "hint": "hint", "ghost": "ghost", "answer": "answer", "left": "left",
+    "resolved": "hint", "superseded": "left",
+}
+COACH_METHODS = ("locate", "explain", "recall", "demo", "answer")
+
+EventKey = tuple[str, str, int]
 
 
 class Concepts:
@@ -78,11 +90,30 @@ class _Concept:
     misconceptions: Counter[str] = field(default_factory=Counter)
     # 助教在这个概念上带过的卡点：学生解开了（resolved），还是助教转去讲别的了（superseded）。
     coached: Counter[str] = field(default_factory=Counter)
+    # 每门课第一次与最近一次暴露这个卡点；跨设备乱序到达时仍按事实时间比较。
+    encounters: dict[str, tuple[EventKey, EventKey]] = field(default_factory=dict)
+    # 每门课第一次与最近一次独立做完；只有另一门课且晚于卡点，才算“自己会了”。
+    solved: dict[str, tuple[EventKey, EventKey]] = field(default_factory=dict)
+    # 最近三次助教介入；完整计数仍在 coached。
+    teaching: list[tuple[EventKey, dict[str, object]]] = field(default_factory=list)
+    first_taught: tuple[EventKey, str] | None = None
 
     def outcome(self, verdict: str, at: str | None, judged: bool) -> None:
         # 多台设备的证据到达顺序不定：按时间插入，同一时间的保持到达顺序。
         insort(self.outcomes, (at or "", verdict, judged), key=lambda item: item[0])
         del self.outcomes[:-OUTCOMES_KEPT]
+
+    def encounter(self, course: str, key: EventKey, taught: bool = False) -> None:
+        first, last = self.encounters.get(course, (key, key))
+        self.encounters[course] = (min(first, key), max(last, key))
+        _trim_courses(self.encounters)
+        if taught and (self.first_taught is None or key < self.first_taught[0]):
+            self.first_taught = (key, course)
+
+    def solved_course(self, course: str, key: EventKey) -> None:
+        first, last = self.solved.get(course, (key, key))
+        self.solved[course] = (min(first, key), max(last, key))
+        _trim_courses(self.solved)
 
 
 class Learner:
@@ -98,6 +129,10 @@ class Learner:
         self.steps: OrderedDict[tuple[str, str, int], list[str]] = OrderedDict()
         self.open_practice: OrderedDict[str, dict[str, object]] = OrderedDict()
         self.activity: deque[dict[str, object]] = deque(maxlen=ACTIVITY_KEPT)
+        self.lacks: list[tuple[EventKey, str, str, tuple[str, ...], tuple[str, ...]]] = []
+        self.problems: dict[str, tuple[EventKey, dict[str, object]]] = {}
+        self.waits: list[tuple[EventKey, int]] = []
+        self.methods: dict[str, Counter[str]] = {}
         self.last_active: str | None = None
         self.counts: Counter[str] = Counter()
         self.answers: Counter[str] = Counter()
@@ -123,6 +158,8 @@ class Learner:
         course = str(subject.get("playgroundId", ""))
         source = record.get("source")
         session = str(source.get("session", "")) if isinstance(source, Mapping) else ""
+        sequence = source.get("sequence") if isinstance(source, Mapping) else None
+        key = (at or "", session, sequence if is_int(sequence) else -1)
         kind = data.get("kind")
         if kind in ACTIVITY_KINDS:
             self.activity.append({"at": at, "course": course or None, **data})
@@ -159,10 +196,52 @@ class Learner:
                     self.attempts = [self.attempts[0] + data["attempt"], self.attempts[1] + 1]
             if is_int(data.get("asked")):
                 self.asked = [self.asked[0] + data["asked"], self.asked[1] + 1]
-        elif kind == "coach.episode" and data.get("outcome") in ("resolved", "superseded"):
+        elif kind == "coach.episode" and data.get("outcome") in EPISODE_OUTCOMES:
             concept = self.concepts.id(data.get("concept"))
             if concept is not None:
-                self.state(concept).coached[str(data["outcome"])] += 1
+                raw = str(data["outcome"])
+                outcome = EPISODE_OUTCOMES[raw]
+                item = self.state(concept)
+                item.coached[raw] += 1
+                item.encounter(course, key, outcome == "hint")
+                taught = {"course": course, "outcome": outcome, "at": at}
+                for field_name in ("method", "depth", "moves"):
+                    value = data.get(field_name)
+                    if isinstance(value, str) or is_int(value):
+                        taught[field_name] = value
+                insort(item.teaching, (key, taught), key=lambda entry: entry[0])
+                del item.teaching[:-TEACHING_KEPT]
+                method = data.get("method")
+                if method in COACH_METHODS:
+                    self.methods.setdefault(method, Counter())[outcome] += 1
+                waited = data.get("waitedMs")
+                if is_int(waited) and waited >= 0:
+                    insort(self.waits, (key, waited), key=lambda entry: entry[0])
+                    del self.waits[:-PACE_KEPT]
+        elif kind == "coach.lacks" and isinstance(data.get("lacks"), (list, tuple)):
+            for raw in data["lacks"]:
+                if not isinstance(raw, Mapping) or not isinstance(raw.get("what"), str) or not raw["what"].strip():
+                    continue
+                what = raw["what"].strip()
+                seen = tuple(str(piece) for piece in raw.get("seen", []) if isinstance(piece, str)) if isinstance(raw.get("seen"), (list, tuple)) else ()
+                concepts = tuple(self.concepts.mentioned(what))
+                insort(self.lacks, (key, course, what, seen, concepts), key=lambda entry: entry[0])
+                del self.lacks[:-LACK_EVENTS_KEPT]
+                for concept in concepts:
+                    self.state(concept).encounter(course, key)
+        elif kind == "problem.ended" and data.get("outcome") in ("solved", "unfinished"):
+            problem = _problem(data, course, at)
+            current = self.problems.get(course)
+            if current is None or key > current[0]:
+                self.problems[course] = (key, problem)
+                if len(self.problems) > COURSES_TRACKED:
+                    oldest = min(self.problems, key=lambda found: self.problems[found][0])
+                    del self.problems[oldest]
+            if data.get("outcome") == "solved":
+                for concept in self.concepts.courses.get(course, []):
+                    found_concept = self.concepts.id(concept)
+                    if found_concept is not None:
+                        self.state(found_concept).solved_course(course, key)
         elif kind == "run.finished" and data.get("status") == "error":
             error = data.get("error")
             if isinstance(error, Mapping) and isinstance(error.get("type"), str):
@@ -193,7 +272,22 @@ class Learner:
             table.popitem(last=False)
 
     def profile(self) -> dict[str, object]:
-        rows = [_row(concept, item, self.concepts) for concept, item in self.states.items()]
+        rows = []
+        for concept, item in self.states.items():
+            state, anchor = _process_state(item)
+            if state is None and not _visible(item):
+                continue
+            row = _row(concept, item, self.concepts)
+            if state is not None:
+                row["state"] = state
+            if item.teaching:
+                row["taught"] = [dict(value) for _, value in item.teaching]
+            if anchor is not None:
+                row["anchor"] = {"course": anchor[1], "at": anchor[0][0] or None}
+            lacks = _lack_rows(self.lacks, concept)
+            if lacks:
+                row["lacks"] = lacks
+            rows.append(row)
         rows.sort(key=lambda row: (("shaky", "learning", "solid").index(str(row["status"])), str(row["concept"])))
         kept = sorted(self.misconceptions.values(), key=lambda entry: (-int(entry["count"]), str(entry["last"] or "")))[:MISCONCEPTIONS_KEPT]
         return {
@@ -213,6 +307,13 @@ class Learner:
                 "errors": dict(self.errors.most_common(5)),
             },
             "open": list(self.open_practice.values())[-OPEN_KEPT:],
+            "lacks": _lack_rows(self.lacks, None),
+            "pace": _pace(self.waits, self.methods),
+            "unfinished": [
+                {name: value for name, value in problem.items() if name != "outcome"}
+                for _, problem in sorted(self.problems.values(), key=lambda entry: entry[0], reverse=True)
+                if problem["outcome"] == "unfinished"
+            ],
         }
 
     def recent(self, limit: int) -> list[dict[str, object]]:
@@ -289,7 +390,11 @@ def for_course(profile: Mapping[str, object], course: str, knowledge: Mapping[st
         if required not in own and rows.get(required, {}).get("status") == "shaky"
     }
     return {
-        "concepts": [row for concept, row in rows.items() if concept in own or concept in weak_requires],
+        # 跨题过程画像先只给老师；第三步评测提示词后再让课内 AI 读这些字段。
+        "concepts": [
+            {name: value for name, value in row.items() if name not in ("state", "taught", "anchor", "lacks")}
+            for concept, row in rows.items() if concept in own or concept in weak_requires
+        ],
         "misconceptions": [
             entry for entry in profile.get("misconceptions", [])
             if isinstance(entry, Mapping) and (entry.get("course") == course or own & set(entry.get("concepts", [])))
@@ -298,6 +403,85 @@ def for_course(profile: Mapping[str, object], course: str, knowledge: Mapping[st
         "due": [concept for concept in due(profile, now) if concept in own or concept in weak_requires],
         "open": [entry for entry in profile.get("open", []) if isinstance(entry, Mapping) and entry.get("course") == course],
     }
+
+
+def _process_state(item: _Concept) -> tuple[str | None, tuple[EventKey, str] | None]:
+    if not item.encounters:
+        return None, None
+    latest_key = max(last for _, last in item.encounters.values())
+    independent = [
+        (last, course) for course, (_, last) in item.solved.items()
+        if course not in item.encounters and latest_key[0] and last[0] and last > latest_key
+    ]
+    state = "independent" if independent else "taught" if item.first_taught is not None else "met"
+    anchors = [] if item.first_taught is None else [item.first_taught]
+    for course, (first, last) in item.solved.items():
+        if course in item.encounters:
+            continue
+        prior = [encounter_first for other, (encounter_first, _) in item.encounters.items() if other != course]
+        if not prior:
+            continue
+        before = min(prior)
+        solved = first if before[0] and first[0] and first > before else last if before[0] and last[0] and last > before else None
+        if solved is not None:
+            anchors.append((solved, course))
+    return state, min(anchors) if anchors else None
+
+
+def _visible(item: _Concept) -> bool:
+    return bool(item.seen or item.questions or item.practice or item.answers or item.predicted or item.outcomes
+                or item.misconceptions or item.coached or item.encounters)
+
+
+def _lack_rows(
+    events: list[tuple[EventKey, str, str, tuple[str, ...], tuple[str, ...]]], concept: str | None,
+) -> list[dict[str, object]]:
+    found: dict[str, tuple[int, tuple[EventKey, str, str, tuple[str, ...], tuple[str, ...]]]] = {}
+    for event in events:
+        matches = concept in event[4] if concept is not None else not event[4]
+        if not matches:
+            continue
+        count, latest = found.get(event[2], (0, event))
+        found[event[2]] = (count + 1, max(latest, event, key=lambda item: item[0]))
+    recent = sorted(found.values(), key=lambda entry: entry[1][0], reverse=True)[:LACKS_KEPT]
+    return [
+        {"what": event[2], "count": count, "course": event[1], "last": event[0][0] or None, "seen": list(event[3])}
+        for count, event in recent
+    ]
+
+
+def _pace(waits: list[tuple[EventKey, int]], methods: dict[str, Counter[str]]) -> dict[str, object]:
+    values = sorted(value for _, value in waits)
+    middle = len(values) // 2
+    median = None if not values else values[middle] if len(values) % 2 else round((values[middle - 1] + values[middle]) / 2)
+    return {
+        "waitedMs": median,
+        "methods": {
+            method: {"hint": counts["hint"], "total": sum(counts.values())}
+            for method, counts in sorted(methods.items()) if sum(counts.values())
+        },
+    }
+
+
+def _problem(data: Mapping[str, object], course: str, at: str | None) -> dict[str, object]:
+    problem: dict[str, object] = {"course": course, "at": at, "outcome": data["outcome"]}
+    for name in ("idea", "attempts", "activeMs"):
+        value = data.get(name)
+        if isinstance(value, str) or is_int(value):
+            problem[name] = value
+    opened = data.get("open")
+    if isinstance(opened, Mapping):
+        problem["open"] = {
+            name: value for name in ("concept", "gap", "method", "depth", "moves")
+            if isinstance((value := opened.get(name)), str) or is_int(value)
+        }
+    return problem
+
+
+def _trim_courses(table: dict[str, tuple[EventKey, EventKey]]) -> None:
+    if len(table) > COURSES_TRACKED:
+        oldest = min(table, key=lambda course: table[course][1])
+        del table[oldest]
 
 
 def _mean(total_and_count: list[int]) -> float | None:
