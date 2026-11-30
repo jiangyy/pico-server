@@ -51,6 +51,18 @@ def rows(profile):
 
 
 class ProfileRulesTest(unittest.TestCase):
+    def test_coach_episodes_count_per_concept_without_changing_mastery(self) -> None:
+        profile = profile_of([
+            evidence({"kind": "coach.episode", "outcome": "resolved", "gap": "base", "concept": "recursion", "target": "if n == 0"}, course="hanoi"),
+            evidence({"kind": "coach.episode", "outcome": "superseded", "gap": "base", "concept": "recursion", "target": "x"}, course="hanoi"),
+            evidence({"kind": "coach.episode", "outcome": "resolved", "gap": "base", "target": "no concept"}, course="hanoi"),
+            evidence({"kind": "coach.episode", "outcome": "from.a.newer.client", "concept": "recursion"}, course="hanoi"),
+        ], KNOWLEDGE)
+        row = rows(profile)["recursion"]
+        self.assertEqual(row["coached"], {"resolved": 1, "superseded": 1})
+        self.assertEqual(row["status"], "learning")
+        self.assertEqual(profile["misconceptions"], [])
+
     def test_times_from_devices_are_normalized_and_bad_ones_do_not_break_the_profile(self) -> None:
         profile = profile_of([
             graded("pass", ["for"], "2026-11-01T18:00:00+08:00"),

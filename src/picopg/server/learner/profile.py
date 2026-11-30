@@ -76,6 +76,8 @@ class _Concept:
     # 最近几次强证据，按时间排列：(时间, 结论, 是否来自练习或回答)。只留最近 OUTCOMES_KEPT 条。
     outcomes: list[tuple[str, str, bool]] = field(default_factory=list)
     misconceptions: Counter[str] = field(default_factory=Counter)
+    # 助教在这个概念上带过的卡点：学生解开了（resolved），还是助教转去讲别的了（superseded）。
+    coached: Counter[str] = field(default_factory=Counter)
 
     def outcome(self, verdict: str, at: str | None, judged: bool) -> None:
         # 多台设备的证据到达顺序不定：按时间插入，同一时间的保持到达顺序。
@@ -157,6 +159,10 @@ class Learner:
                     self.attempts = [self.attempts[0] + data["attempt"], self.attempts[1] + 1]
             if is_int(data.get("asked")):
                 self.asked = [self.asked[0] + data["asked"], self.asked[1] + 1]
+        elif kind == "coach.episode" and data.get("outcome") in ("resolved", "superseded"):
+            concept = self.concepts.id(data.get("concept"))
+            if concept is not None:
+                self.state(concept).coached[str(data["outcome"])] += 1
         elif kind == "run.finished" and data.get("status") == "error":
             error = data.get("error")
             if isinstance(error, Mapping) and isinstance(error.get("type"), str):
@@ -244,6 +250,8 @@ def _row(concept: str, item: _Concept, concepts: Concepts) -> dict[str, object]:
         row["answers"] = dict(item.answers)
     if item.predicted:
         row["predictions"] = {"correct": item.predicted_right, "total": item.predicted}
+    if item.coached:
+        row["coached"] = dict(item.coached)
     if item.misconceptions:
         row["misconceptions"] = [name for name, _ in item.misconceptions.most_common(3)]
     times = [at for at, _, _ in item.outcomes if at]
