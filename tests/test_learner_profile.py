@@ -6,7 +6,7 @@ from pathlib import Path
 from picopg.replica import ReplicatedRecord, record_id_of
 from picopg.replica.file_store import FileReplicaLogStore
 from picopg.server.analysis import evidence_log_id
-from picopg.server.learner import LearnerProfiles, due, for_course, profile_of
+from picopg.server.learner import LearnerProfiles, due, for_coach, for_course, profile_of
 from picopg.server.learner.profile import Learner
 
 KNOWLEDGE = {
@@ -71,7 +71,33 @@ class ProfileRulesTest(unittest.TestCase):
             "methods": {"explain": {"hint": 1, "total": 2}},
         })
         course_piece = for_course(profile, "practice-for", {**KNOWLEDGE, "courses": {**KNOWLEDGE["courses"], "practice-for": ["for"]}}, datetime.now(timezone.utc))
-        self.assertNotIn("state", course_piece["concepts"][0], "prompt integration belongs to step three")
+        self.assertEqual(course_piece["concepts"][0]["state"], "independent", "the course prompt reads the process state")
+        self.assertEqual(course_piece["concepts"][0]["anchor"], {"course": "sudoku", "at": "2026-11-01T10:05:00.000Z"})
+
+    def test_the_coach_reads_only_this_course_and_only_a_short_slice(self) -> None:
+        knowledge = {**KNOWLEDGE, "courses": {**KNOWLEDGE["courses"], "practice-for": ["for"]}}
+        history = [
+            evidence({"kind": "coach.episode", "outcome": "hint", "concept": "for", "method": "explain", "depth": "explain", "moves": 2},
+                     "2026-11-01T10:00:00Z", course="sudoku"),
+            evidence({"kind": "coach.episode", "outcome": "ghost", "concept": "recursion"}, "2026-11-01T10:10:00Z", course="sudoku"),
+            evidence({"kind": "problem.ended", "outcome": "unfinished", "idea": "先把上面的盘子移走"},
+                     "2026-11-01T11:00:00Z", course="practice-for"),
+        ]
+        text = for_coach(profile_of(history, knowledge), "practice-for", knowledge)
+        self.assertIn("· for 循环：教过（sudoku · 讲清原理 · 照提示改对）", text)
+        self.assertIn("· 这门课上次没做完：先把上面的盘子移走", text)
+        self.assertNotIn("递归", text, "别的课的概念不给")
+        self.assertLessEqual(len(text), 600)
+
+    def test_the_coach_slice_is_bounded(self) -> None:
+        knowledge = {**KNOWLEDGE, "courses": {**KNOWLEDGE["courses"], "practice-for": ["for"]}}
+        history = [evidence({"kind": "coach.episode", "outcome": "hint", "concept": "for", "method": "explain"},
+                             "2026-11-01T10:00:00Z", course="sudoku")]
+        profile = profile_of(history, knowledge)
+        cut = for_coach(profile, "practice-for", knowledge, limit=20)
+        self.assertEqual(len(cut), 20, "画像长了就截断")
+        self.assertTrue(cut.startswith("· for 循环"))
+        self.assertIsNone(for_coach(profile, "hanoi", knowledge), "本课没有过程状态时不给画像")
 
     def test_ghost_answer_and_same_course_solution_do_not_count_as_independent(self) -> None:
         history = [

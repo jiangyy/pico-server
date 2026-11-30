@@ -212,7 +212,7 @@ class AgentRouteTest(unittest.TestCase):
                 self.assertEqual(post(connection, "student-token", {"messages": MESSAGES[:1], "tools": []}, "pico.tutor"), (200, {"content": "tutor:1", "calls": []}))
                 # 服务端按提问的学生算出画像：课程里只给本课相关的部分，导师拿到全部与到期复习。
                 course, tutor = agent.learners
-                self.assertEqual(set(course), {"concepts", "misconceptions", "habits", "due", "open"})
+                self.assertEqual(set(course), {"concepts", "misconceptions", "habits", "due", "open", "unfinished"})
                 self.assertEqual((tutor["version"], tutor["due"]), (1, []))
                 status, error = post(connection, "wrong-token", body)
                 self.assertEqual((status, error["error"]["code"]), (401, "auth.required"))

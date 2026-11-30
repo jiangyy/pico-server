@@ -372,7 +372,7 @@ class TeacherInsightTest(unittest.TestCase):
                 assert (status, value) == (200, {"text": "**做对了**：打印了名字。"})
                 playground, source, learner = agent.drafts[0]
                 assert (playground, source) == ("lesson", "print('s1')\n")
-                assert set(learner) == {"concepts", "misconceptions", "habits", "due", "open"}, "the draft sees the student's profile"
+                assert set(learner) == {"concepts", "misconceptions", "habits", "due", "open", "unfinished"}, "the draft sees the student's profile"
                 assert _request(base_url, f"/api/v1/teacher/submissions/{s1_id}/draft", "t2-token", method="POST", value={})[0] == 404, \
                     "only for the teacher's own students"
                 assert _request(base_url, "/api/v1/operator/classes/python-3", "operator-token",
