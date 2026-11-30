@@ -52,6 +52,7 @@ from picopg.server.replication import (
     ReplicaRequestHandler,
 )
 from picopg.server.review.comments import CommentPublisher
+from picopg.server.review.drafts import ReviewDrafts
 from picopg.server.review.http import dispatch_review
 from picopg.server.review.teacher import dispatch_teacher
 from picopg.server.submissions.http import dispatch_submissions
@@ -63,6 +64,7 @@ from picopg.server.submissions.logs import (
 from picopg.server.submissions.reader import SubmissionReader
 from picopg.server.submissions.worker import SubmissionRequestConsumer, SubmissionTagWriter
 from picopg.server.teacher.http import dispatch_teacher_assignments
+from picopg.server.teacher.reviews import dispatch_teacher_reviews
 
 
 class PicoPGHttpServer(ReplicaHttpServer):
@@ -160,6 +162,7 @@ class PicoPGHttpServer(ReplicaHttpServer):
             self, FilePackageStore(package_root), package_adapter
         )
         self.comments = CommentPublisher(self)
+        self.review_drafts = ReviewDrafts(self)
         self.lessons = LessonIndex(self.playgrounds)
         self.learners = LearnerProfiles(self.store, self.lessons.knowledge)
         self.submissions = SubmissionReader(self.store)
@@ -253,6 +256,8 @@ class PicoRequestHandler(ReplicaRequestHandler):
         if dispatch_teacher_assignments(self, path):
             return
         if dispatch_live(self, path):
+            return
+        if dispatch_teacher_reviews(self, path):
             return
         if dispatch_teacher(self, path):
             return

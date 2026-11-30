@@ -122,6 +122,51 @@ class CommentPublisher:
             review=review_fields(review or {}),
         )
 
+    def publish(
+        self,
+        principal_id: str,
+        draft_id: str,
+        author: str,
+        submission_id: str,
+        submission_request: Position,
+        revision: Position,
+        items: tuple[Mapping[str, object], ...],
+        publication: str,
+    ) -> tuple[Position, ...]:
+        """一轮批改整份公开：所有批注同一次追加、同一个时刻和发布 id，学生要么一条都没看到，要么一次看到全部。"""
+        principal_id = require_non_blank_text(principal_id, "principalId", error_type=CommentError)
+        draft_id = _draft_id(draft_id)
+        author = require_non_blank_text(author, "author", error_type=CommentError)
+        if not items:
+            raise CommentError("a review publishes at least one comment")
+        created = self._clock()
+        target = {
+            "submissionId": require_non_blank_text(submission_id, "submissionId", error_type=CommentError),
+            "submissionRequest": submission_request.to_value(),
+            "revision": revision.to_value(),
+        }
+        bodies = [
+            {
+                "type": COMMENT_KIND, "draftId": draft_id, "author": author,
+                "text": require_non_blank_text(item.get("text"), "text", error_type=CommentError),
+                "createdAt": created, "publication": publication,
+                **review_fields({key: value for key, value in item.items() if key != "text"}),
+                **target,
+            }
+            for item in items
+        ]
+        log_id = comment_log_id(principal_id, draft_id)
+        with self._lock:
+            parent = self._store.head(log_id)
+            records: list[ReplicatedRecord] = []
+            for data in bodies:
+                previous = records[-1].position if records else parent
+                records.append(ReplicatedRecord(record_id_of(log_id, previous, (), data), log_id, previous, (), data))
+            result = self._server.append_and_broadcast(log_id, parent, tuple(records))
+            if result.kind != "accepted":
+                raise RuntimeError("comment Log changed during a locked append")
+            return tuple(record.position for record in records)
+
     def _add(
         self,
         principal_id: str,
