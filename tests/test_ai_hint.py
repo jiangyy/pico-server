@@ -62,6 +62,18 @@ class CourseHintServiceTest(unittest.TestCase):
         for part in ("## 课程规则\n盘子只能顺时针", "hanoi(n, src, dst)：把 n 个盘子", EVIDENCE, "## 第一句（课程给出"):
             self.assertIn(part, user["content"])
 
+    def test_the_process_profile_goes_last_in_the_system_prompt(self) -> None:
+        model = RecordingModel([json.dumps(GOOD, ensure_ascii=False)])
+        CourseHintService(model, self.skills).hint("hanoi", "v1", EVIDENCE, "hanoi", {"process": "· 递归：教过（汉诺塔 · 讲清原理 · 照提示改对）"})
+        system = model.calls[0][0]["content"]
+        self.assertIn("## 这个学生在这门课上的过程", system)
+        self.assertIn("教过＝以前教过并且他自己解开了", system, "状态的含义写在画像前面")
+        self.assertTrue(system.endswith("· 递归：教过（汉诺塔 · 讲清原理 · 照提示改对）"), "画像放在最后，前面的稳定部分仍能命中前缀缓存")
+        plain = RecordingModel([json.dumps(GOOD, ensure_ascii=False)])
+        CourseHintService(plain, self.skills).hint("hanoi", "v1", EVIDENCE, "hanoi")
+        self.assertTrue(system.startswith(plain.calls[0][0]["content"]))
+        self.assertNotIn("这个学生在这门课上的过程", plain.calls[0][0]["content"])
+
     def test_code_to_teach_goes_in_the_example_not_the_reason(self) -> None:
         example = "nums = [5, 8, 2]\nfor i in range(len(nums)):  # i 依次是 0、1、2\n    print(nums[i])  # 依次打印 5、8、2"
         crammed = {**GOOD, "reason": "写成：\nfor i in range(len(height)):\n    pass"}
@@ -131,7 +143,7 @@ class CourseHintServiceTest(unittest.TestCase):
 
 
 class FakeHint:
-    def hint(self, playground_id, version_id, evidence, focus):
+    def hint(self, playground_id, version_id, evidence, focus, learner=None):
         return {"concept": f"{playground_id}:{focus}", "reason": evidence[:4], "problems": []}
 
 

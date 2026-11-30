@@ -37,6 +37,13 @@ class RecordingModel:
 
 
 class CourseFollowServiceTest(unittest.TestCase):
+    def test_the_process_profile_goes_last_in_the_system_prompt(self) -> None:
+        model = RecordingModel([json.dumps(NOTE, ensure_ascii=False)])
+        CourseFollowService(model, OneSkill(SKILL)).follow("hanoi", "v1", {**REQUEST, "thread": [{"role": "user", "content": "第 1 次"}]}, {"process": "· 递归：教过（汉诺塔 · 讲清原理 · 照提示改对）"})
+        system = model.calls[0][0]["content"]
+        self.assertIn("## 这个学生在这门课上的过程", system)
+        self.assertTrue(system.endswith("· 递归：教过（汉诺塔 · 讲清原理 · 照提示改对）"), "画像放在最后，前面的稳定部分仍能命中前缀缓存")
+
     def test_course_prefix_then_the_thread(self) -> None:
         model = RecordingModel([json.dumps(NOTE, ensure_ascii=False)])
         thread = [{"role": "user", "content": "第 1 次"}, {"role": "assistant", "content": "{}"}, {"role": "user", "content": "第 2 次"}]
@@ -73,7 +80,7 @@ class CourseFollowServiceTest(unittest.TestCase):
 
 
 class FakeFollow:
-    def follow(self, playground_id, version_id, request):
+    def follow(self, playground_id, version_id, request, learner=None):
         return {**NOTE, "doing": f"{playground_id}:{len(request['thread'])}", "version": VERSION}
 
 

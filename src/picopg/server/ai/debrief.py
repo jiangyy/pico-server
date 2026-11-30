@@ -14,13 +14,14 @@ from typing import Protocol
 from picopg.server.ai.course import CourseSkills, OneSkill
 from picopg.server.ai.prompts_loader import load_prompt
 from picopg.server.ai.model import CourseAiError, ToolModel
+from picopg.server.ai.process import process_section
 
 VERSION = os.environ.get("PICOPG_DEBRIEF_PROMPT", "debrief-v4")
 TEXTS = ("idea", "right", "cleaner", "cleaner_why", "math", "better", "complexity", "edges")
 
 
 class CourseDebrief(Protocol):
-    def debrief(self, playground_id: str, version_id: str, request: dict[str, object]) -> dict[str, object]: ...
+    def debrief(self, playground_id: str, version_id: str, request: dict[str, object], learner: dict[str, object] | None = None) -> dict[str, object]: ...
 
 
 class CourseDebriefService:
@@ -29,7 +30,7 @@ class CourseDebriefService:
         self.model = model
         self.skills = skills
 
-    def debrief(self, playground_id: str, version_id: str, request: dict[str, object]) -> dict[str, object]:
+    def debrief(self, playground_id: str, version_id: str, request: dict[str, object], learner: dict[str, object] | None = None) -> dict[str, object]:
         """request：source 他做对的代码，facts 题目和代码算出的事实，reference 参考解或 null，rejected 上一版没验证过的代码和运行结果。"""
         skill = self._skill(playground_id, version_id)
         parts = [
@@ -39,7 +40,7 @@ class CourseDebriefService:
             f"## 课程的参考解\n```python\n{request['reference']}\n```" if isinstance(request.get("reference"), str) else None,
         ]
         chat: list[dict[str, object]] = [
-            {"role": "system", "content": self.prompt},
+            {"role": "system", "content": self.prompt + process_section(learner, "以前教过、这次又犯的点，换一种说法，或者直接点出「又是这个」；没犯过的照常讲。")},
             {"role": "user", "content": "\n\n".join(part for part in parts if part)},
         ]
         rejected = request.get("rejected")

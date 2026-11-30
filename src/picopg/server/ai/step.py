@@ -35,6 +35,8 @@ class Prompt:
     course: bool
     #: 多步推理：带学习者画像，回答可以流式。
     tools: bool
+    #: 助教的单步提示词：带本课那一片过程画像；diagnose 只管定位错误，不要。
+    process: bool
     #: 校验 input，交给 run；坏的 input 抛 ValueError。
     parse: Callable[[Course | None, object], object]
     run: Callable[[object, Course | None, object, Callable[[str], None] | None, Learner], Turn]
@@ -56,35 +58,35 @@ def _fields(value: object) -> dict[str, object]:
 
 PROMPTS: dict[str, Prompt] = {
     "course.agent": Prompt(
-        "course_agent", course=True, tools=True,
+        "course_agent", course=True, tools=True, process=False,
         parse=lambda course, value: agent_request({**_course(course), **_fields(value)})[2:],
         run=lambda agent, course, parsed, on_text, learner: agent.step(  # type: ignore[attr-defined]
             course.playground_id, course.version_id, *parsed, on_text, learner=learner),  # type: ignore[union-attr, misc]
     ),
     "pico.tutor": Prompt(
-        "course_agent", course=False, tools=True,
+        "course_agent", course=False, tools=True, process=False,
         parse=lambda _course, value: tutor_request(value),
         run=lambda agent, _course, parsed, on_text, learner: agent.tutor(*parsed, on_text, learner=learner),  # type: ignore[attr-defined, misc]
     ),
     "coach.hint": Prompt(
-        "course_hint", course=True, tools=False,
+        "course_hint", course=True, tools=False, process=True,
         parse=lambda course, value: hint_request({**_course(course), **_fields(value)})[2:],
-        run=lambda hint, course, parsed, _on_text, _learner: _answered(hint.hint(course.playground_id, course.version_id, *parsed)),  # type: ignore[attr-defined, union-attr, misc]
+        run=lambda hint, course, parsed, _on_text, learner: _answered(hint.hint(course.playground_id, course.version_id, *parsed, learner)),  # type: ignore[attr-defined, union-attr, misc]
     ),
     "coach.follow": Prompt(
-        "course_follow", course=True, tools=False,
+        "course_follow", course=True, tools=False, process=True,
         parse=lambda course, value: follow_request({**_course(course), **_fields(value)})[2],
-        run=lambda follow, course, parsed, _on_text, _learner: _answered(follow.follow(course.playground_id, course.version_id, parsed)),  # type: ignore[attr-defined, union-attr]
+        run=lambda follow, course, parsed, _on_text, learner: _answered(follow.follow(course.playground_id, course.version_id, parsed, learner)),  # type: ignore[attr-defined, union-attr]
     ),
     "coach.diagnose": Prompt(
-        "course_diagnose", course=True, tools=False,
+        "course_diagnose", course=True, tools=False, process=False,
         parse=lambda course, value: diagnose_request({**_course(course), **_fields(value)})[2],
         run=lambda diagnose, course, parsed, _on_text, _learner: _answered(diagnose.diagnose(course.playground_id, course.version_id, parsed)),  # type: ignore[attr-defined, union-attr]
     ),
     "coach.debrief": Prompt(
-        "course_debrief", course=True, tools=False,
+        "course_debrief", course=True, tools=False, process=True,
         parse=lambda course, value: debrief_request({**_course(course), **_fields(value)})[2],
-        run=lambda debrief, course, parsed, _on_text, _learner: _answered(debrief.debrief(course.playground_id, course.version_id, parsed)),  # type: ignore[attr-defined, union-attr]
+        run=lambda debrief, course, parsed, _on_text, learner: _answered(debrief.debrief(course.playground_id, course.version_id, parsed, learner)),  # type: ignore[attr-defined, union-attr]
     ),
 }
 

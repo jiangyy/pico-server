@@ -16,6 +16,7 @@ from typing import Protocol
 from picopg.server.ai.course import CourseSkills, OneSkill
 from picopg.server.ai.prompts_loader import load_prompt
 from picopg.server.ai.model import CourseAiError, ToolModel
+from picopg.server.ai.process import process_section
 from picopg.server.common.validation import is_int
 
 VERSION = os.environ.get("PICOPG_FOLLOW_PROMPT", "follow-v5")
@@ -24,7 +25,7 @@ ACTIONS = ("edit", "run", "debug", "stop")
 
 
 class CourseFollow(Protocol):
-    def follow(self, playground_id: str, version_id: str, request: dict[str, object]) -> dict[str, object]: ...
+    def follow(self, playground_id: str, version_id: str, request: dict[str, object], learner: dict[str, object] | None = None) -> dict[str, object]: ...
 
 
 class CourseFollowService:
@@ -33,7 +34,7 @@ class CourseFollowService:
         self.model = model
         self.skills = skills
 
-    def follow(self, playground_id: str, version_id: str, request: dict[str, object]) -> dict[str, object]:
+    def follow(self, playground_id: str, version_id: str, request: dict[str, object], learner: dict[str, object] | None = None) -> dict[str, object]:
         skill = self._skill(playground_id, version_id)
         thread = [{"role": turn["role"], "content": turn["content"]} for turn in request["thread"]]  # type: ignore[union-attr, index]
         # 参考解是客户端带来的：放在学生那一侧（第一条学生消息前面），不进系统指令。
@@ -41,7 +42,7 @@ class CourseFollowService:
         if reference:
             thread[0] = {**thread[0], "content": f"{reference}\n\n{thread[0]['content']}"}
         chat: list[dict[str, object]] = [
-            {"role": "system", "content": "\n\n".join(part for part in (self.prompt, _course(skill)) if part)},
+            {"role": "system", "content": "\n\n".join(part for part in (self.prompt, _course(skill), process_section(learner, "他在这些点上栽过：卡住时用一句话提醒；上次没做完的题可以点一句。")) if part)},
             *thread,
         ]
         problems: list[str] = []

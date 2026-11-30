@@ -46,6 +46,13 @@ class CourseDebriefServiceTest(unittest.TestCase):
         self.assertEqual(debrief["edges"], "")
         self.assertEqual(len(model.calls), 1)
 
+    def test_the_process_profile_goes_last_in_the_system_prompt(self) -> None:
+        model = RecordingModel([json.dumps(REVIEW, ensure_ascii=False)])
+        CourseDebriefService(model, OneSkill(SKILL)).debrief("water-container", "v1", REQUEST, {"process": "· 递归：教过（汉诺塔 · 讲清原理 · 照提示改对）"})
+        system = model.calls[0][0]["content"]
+        self.assertIn("## 这个学生在这门课上的过程", system)
+        self.assertTrue(system.endswith("· 递归：教过（汉诺塔 · 讲清原理 · 照提示改对）"), "画像放在最后，前面的稳定部分仍能命中前缀缓存")
+
     def test_code_comes_back_without_fences(self) -> None:
         model = RecordingModel([json.dumps(REVIEW, ensure_ascii=False)])
         debrief = CourseDebriefService(model, OneSkill(SKILL)).debrief("water-container", "v1", REQUEST)
@@ -113,7 +120,7 @@ class FakeDebrief:
     def __init__(self) -> None:
         self.fail = False
 
-    def debrief(self, playground_id, version_id, request):
+    def debrief(self, playground_id, version_id, request, learner=None):
         if self.fail:
             raise CourseAiError("the model wrote code that does not run")
         return {"course": playground_id, "version": version_id, "source": request["source"]}

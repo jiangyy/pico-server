@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from picopg.server.ai.budget import AiLimited, current_principal
 from picopg.server.ai.step import step_request
 from picopg.server.ai.model import CourseAiError
-from picopg.server.learner import due, for_course
+from picopg.server.learner import due, for_coach, for_course
 from picopg.server.replication import ResponseSent, logger
 
 if TYPE_CHECKING:
@@ -52,12 +52,31 @@ def _step(handler: PicoRequestHandler) -> None:
     if service is None:
         handler.error(503, "ai.unavailable", f"prompt {name} is not configured")
         return
-    learner = _learner(handler, principal, None if course is None else course.playground_id) if prompt.tools else None
+    course_id = None if course is None else course.playground_id
+    if prompt.tools:
+        learner = _learner(handler, principal, course_id)
+    elif prompt.process:
+        learner = _process(handler, principal, course_id)
+    else:
+        learner = None
     run = lambda on_text: prompt.run(service, course, parsed, on_text, learner)  # noqa: E731
     if "application/x-ndjson" in (handler.headers.get("Accept") or ""):
         _stream(handler, run)
     else:
         handler.send_json(200, {"turn": run(None)}, (("Cache-Control", "no-store"),))
+
+
+def _process(handler: PicoRequestHandler, principal: str, course: str | None) -> dict[str, object] | None:
+    """助教读的那一片过程画像：本课的概念他以前怎么教的。算不出来时照常回答，只是不带。"""
+    if course is None:
+        return None
+    try:
+        profile = handler.server.learners.profile(principal)
+        text = for_coach(profile, course, handler.server.lessons.knowledge())
+        return None if text is None else {"process": text}
+    except Exception:
+        logger.exception("learner process failed")
+        return None
 
 
 def _stream(handler: PicoRequestHandler, run: Callable[[Callable[[str], None] | None], dict[str, object]]) -> None:

@@ -20,12 +20,12 @@ TOOL = {"name": "read", "description": "读事实", "parameters": {"type": "obje
 
 
 class FakeFollow:
-    def follow(self, playground_id, version_id, request):
+    def follow(self, playground_id, version_id, request, learner=None):
         return {"doing": f"{playground_id}:{version_id}:{len(request['thread'])}"}
 
 
 class FakeHint:
-    def hint(self, playground_id, version_id, evidence, focus):
+    def hint(self, playground_id, version_id, evidence, focus, learner=None):
         return {"reason": f"{evidence}:{focus}", "problems": []}
 
 

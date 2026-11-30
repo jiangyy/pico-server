@@ -12,6 +12,7 @@ from typing import Protocol
 
 from picopg.server.ai.course import CourseSkills, OneSkill
 from picopg.server.ai.model import CourseAiError, ToolModel
+from picopg.server.ai.process import process_section
 from picopg.server.common.validation import is_int
 
 SYSTEM = """你是坐在学生旁边的编程助教，学生在自学。规则已经判断出现在该你开口，下面给出依据和事实。
@@ -44,7 +45,7 @@ FILLER = re.compile("看看|想一想|想想|读读|试试|注意")
 
 
 class CourseHint(Protocol):
-    def hint(self, playground_id: str, version_id: str, evidence: str, focus: str | None) -> dict[str, object]: ...
+    def hint(self, playground_id: str, version_id: str, evidence: str, focus: str | None, learner: dict[str, object] | None = None) -> dict[str, object]: ...
 
 
 class CourseHintService:
@@ -52,7 +53,7 @@ class CourseHintService:
         self.model = model
         self.skills = skills
 
-    def hint(self, playground_id: str, version_id: str, evidence: str, focus: str | None) -> dict[str, object]:
+    def hint(self, playground_id: str, version_id: str, evidence: str, focus: str | None, learner: dict[str, object] | None = None) -> dict[str, object]:
         skill = self._skill(playground_id, version_id)
         rules = skill.get("rules")
         meanings = skill.get("meanings") if isinstance(skill.get("meanings"), dict) else {}
@@ -66,7 +67,7 @@ class CourseHintService:
         ]
         first = "" if concept is None else "里的第二句 reason（第一句由课程给出，见证据里的“第一句”）"
         chat: list[dict[str, object]] = [
-            {"role": "system", "content": SYSTEM.format(first=first)},
+            {"role": "system", "content": SYSTEM.format(first=first) + process_section(learner, "教过的点这次一句话提醒就够，可以拿那门课打比方；只是碰到过的点当第一次遇到，讲清楚。")},
             {"role": "user", "content": "\n\n".join(part for part in parts if part)},
         ]
         hint: dict[str, object] = {}
