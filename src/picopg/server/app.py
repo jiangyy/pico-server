@@ -58,6 +58,7 @@ from picopg.server.submissions.logs import (
 )
 from picopg.server.submissions.reader import SubmissionReader
 from picopg.server.submissions.worker import SubmissionRequestConsumer, SubmissionTagWriter
+from picopg.server.teacher.http import dispatch_teacher_assignments
 
 
 class PicoPGHttpServer(ReplicaHttpServer):
@@ -242,6 +243,8 @@ class PicoRequestHandler(ReplicaRequestHandler):
         if dispatch_submissions(self, path):
             return
         if dispatch_classroom(self, path):
+            return
+        if dispatch_teacher_assignments(self, path):
             return
         if dispatch_teacher(self, path):
             return

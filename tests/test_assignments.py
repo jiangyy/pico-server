@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
+import threading
 import unittest
+import urllib.error
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from picopg.server.app import PicoPGHttpServer
 from picopg.server.assignments.protocol import feed_log_id
 from picopg.server.assignments.service import AssignmentConflict, AssignmentNotFound, AssignmentService
+from picopg.server.auth.model import AuthenticatedReplica, PrincipalSession
 from picopg.server.classroom.roster import ClassRoster, TeachingDirectory
 from picopg.server.common.reads import read_all
 from picopg.server.drafts.protocol import revision_log_id
@@ -178,6 +184,66 @@ class AssignmentTest(unittest.TestCase):
             [(item["principalId"], item["status"], item["attempts"]) for item in overview["students"]],
             [("s1", "submitted", 1), ("s2", "missing", 0)],
         )
+
+
+class AssignmentHttpTest(unittest.TestCase):
+    def test_teacher_routes_and_the_students_feed_grant(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = FileReplicaLogStore(root / "replica")
+            sessions = tuple(
+                PrincipalSession.create(principal, "device", f"{principal}-token", {}, ["submissions"])
+                for principal in ("t1", "t2", "s1", "s2")
+            )
+            server = PicoPGHttpServer(("127.0.0.1", 0), store, "operator-token", root / "packages", principal_sessions=sessions)
+            server.assignments = AssignmentService(server, server.class_rosters.directory, lambda: RELEASES)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            host, port = server.server_address
+            base = f"http://{host}:{port}"
+            try:
+                self.assertEqual(_call(base, "/api/v1/operator/classes/c1", "operator-token", "POST",
+                                       {"teachers": ["t1"], "students": ["s1", "s2"]})[0], 201)
+                status, made = _call(base, "/api/v1/teacher/assignments", "t1-token", "POST",
+                                     {"classId": "c1", "playgroundId": "hanoi", "title": "第一题"})
+                self.assertEqual(status, 201, made)
+                assignment_id = made["assignment"]["assignmentId"]
+                self.assertEqual(_call(base, "/api/v1/teacher/assignments", "t1-token", "POST",
+                                       {"classId": "c1", "playgroundId": "hanoi", "title": "第二题"})[0], 409)
+                self.assertEqual(_call(base, "/api/v1/teacher/assignments", "t2-token", "POST",
+                                       {"classId": "c1", "playgroundId": "hanoi", "title": "x"})[0], 404)
+                self.assertEqual(_call(base, "/api/v1/teacher/assignments", "t1-token", "POST",
+                                       {"classId": "c1", "playgroundId": "hanoi", "title": "x", "color": "red"})[0], 400)
+                status, closed = _call(base, f"/api/v1/teacher/assignments/{assignment_id}", "t1-token", "POST",
+                                       {"closesAt": made["assignment"]["opensAt"]})
+                self.assertEqual(status, 200, closed)
+                self.assertNotEqual(closed["assignment"]["revision"], made["assignment"]["revision"])
+                status, listed = _call(base, "/api/v1/teacher/assignments", "t1-token")
+                self.assertEqual(status, 200)
+                [overview] = listed["assignments"]
+                self.assertEqual([item["status"] for item in overview["students"]], ["missing", "missing"])
+                self.assertEqual(_call(base, "/api/v1/teacher/assignments", "t2-token")[1], {"assignments": []})
+
+                authorization = server.log_authorization
+                self.assertEqual(authorization.access(AuthenticatedReplica("s1", "device"), feed_log_id("s1")), "read")
+                self.assertIsNone(authorization.access(AuthenticatedReplica("s1", "device"), feed_log_id("s2")))
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+
+def _call(base: str, path: str, token: str, method: str = "GET", value: object | None = None):
+    body = None if value is None else json.dumps(value).encode()
+    request = urllib.request.Request(base + path, method=method, data=body, headers={
+        "Authorization": f"Bearer {token}", **({"Content-Type": "application/json"} if body else {}),
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=2) as response:
+            return response.status, json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        with error:
+            return error.code, json.loads(error.read())
 
 
 if __name__ == "__main__":
