@@ -43,6 +43,11 @@ def _step(handler: PicoRequestHandler) -> None:
     if principal is None:
         return
     name, prompt, course, parsed = step_request(handler.read_json())
+    # 关了 AI 的作业在收时不答：由服务端按作业判定，客户端不用（也没法）声明自己在做哪份作业。
+    closed = handler.server.assignments.without_ai(principal, None if course is None else course.playground_id)
+    if closed is not None:
+        handler.error(403, "ai.closed_by_assignment", f"做「{closed.title}」时不能用 AI")
+        return
     service = getattr(handler.server, prompt.service)
     if service is None:
         handler.error(503, "ai.unavailable", f"prompt {name} is not configured")

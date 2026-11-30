@@ -31,8 +31,8 @@ from picopg.replica import Position, ReplicaLogStore, ReplicatedRecord, record_i
 
 MAX_TITLE = 120
 MAX_INSTRUCTIONS = 4_000
-_PUBLISH = frozenset(("classId", "playgroundId", "lectureId", "title", "instructions", "opensAt", "dueAt", "closesAt"))
-_REVISE = frozenset(("title", "instructions", "opensAt", "dueAt", "closesAt"))
+_PUBLISH = frozenset(("classId", "playgroundId", "lectureId", "title", "instructions", "opensAt", "dueAt", "closesAt", "ai"))
+_REVISE = frozenset(("title", "instructions", "opensAt", "dueAt", "closesAt", "ai"))
 
 
 class AssignmentNotFound(AssignmentError):
@@ -94,6 +94,7 @@ class AssignmentService:
             due_at=optional_time(fields.get("dueAt"), "dueAt"),
             closes_at=optional_time(fields.get("closesAt"), "closesAt"),
             published_at=time_value(now) or "",
+            ai=_flag(fields.get("ai", True)),
         ))
         return self._append(revision)
 
@@ -115,10 +116,21 @@ class AssignmentService:
             changes["due_at"] = optional_time(fields["dueAt"], "dueAt")
         if "closesAt" in fields:
             changes["closes_at"] = optional_time(fields["closesAt"], "closesAt")
+        if "ai" in fields:
+            changes["ai"] = _flag(fields["ai"])
         return self._append(_checked(replace(current, **changes)))
 
     def latest(self, assignment_id: str) -> AssignmentRevision | None:
         return self._current().get(assignment_id)
+
+    def without_ai(self, student: str, playground_id: str | None) -> AssignmentRevision | None:
+        """此刻在收、关了 AI 的那份作业：给了课程只看这门课的，没给（跨课程的问答）看这个学生所有在收的作业。"""
+        now = self._clock()
+        return next((
+            item for item in self._current().values()
+            if not item.ai and student in item.assignees and item.accepts(now)
+            and (playground_id is None or item.playground_id == playground_id)
+        ), None)
 
     def of_classes(self, class_ids: Iterable[str]) -> tuple[AssignmentRevision, ...]:
         wanted = frozenset(class_ids)
@@ -182,6 +194,12 @@ def _body(body: object, allowed: frozenset[str], *, required: tuple[str, ...]) -
     if missing:
         raise AssignmentError(f"{missing[0]} is required")
     return body
+
+
+def _flag(value: object) -> bool:
+    if not isinstance(value, bool):
+        raise AssignmentError("ai must be a boolean")
+    return value
 
 
 def _title(value: object) -> str:

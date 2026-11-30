@@ -17,7 +17,7 @@ _CLASS_PREFIX = "class/"
 _CLASS_SUFFIX = "/assignments"
 _FIELDS = frozenset((
     "type", "assignmentId", "teacher", "assignees", "playgroundId", "versionId", "lectureId",
-    "title", "instructions", "opensAt", "dueAt", "closesAt", "publishedAt",
+    "title", "instructions", "opensAt", "dueAt", "closesAt", "publishedAt", "ai",
 ))
 
 
@@ -104,6 +104,9 @@ def decode_published(record: ReplicatedRecord, class_id: str) -> AssignmentRevis
     if not isinstance(assignees, (list, tuple)) or any(not isinstance(item, str) or not item for item in assignees):
         raise AssignmentError("assignees must be an array of Principal IDs")
     lecture = data.get("lectureId")
+    ai = data.get("ai", True)
+    if not isinstance(ai, bool):
+        raise AssignmentError("ai must be a boolean")
     return AssignmentRevision(
         assignment_id=_text(data.get("assignmentId"), "assignmentId"),
         revision=record.id,
@@ -119,6 +122,7 @@ def decode_published(record: ReplicatedRecord, class_id: str) -> AssignmentRevis
         due_at=optional_time(data.get("dueAt"), "dueAt"),
         closes_at=optional_time(data.get("closesAt"), "closesAt"),
         published_at=_text(data.get("publishedAt"), "publishedAt"),
+        ai=ai,
     )
 
 
@@ -132,6 +136,7 @@ def _task(revision: AssignmentRevision) -> dict[str, object]:
         "dueAt": time_value(revision.due_at),
         "closesAt": time_value(revision.closes_at),
         "publishedAt": revision.published_at,
+        "ai": revision.ai,
     }
     if revision.lecture_id is not None:
         value["lectureId"] = revision.lecture_id

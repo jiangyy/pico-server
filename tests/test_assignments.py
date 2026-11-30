@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from picopg.server.app import PicoPGHttpServer
-from picopg.server.assignments.protocol import feed_log_id
+from picopg.server.assignments.protocol import AssignmentError, feed_log_id
 from picopg.server.assignments.service import AssignmentConflict, AssignmentNotFound, AssignmentService
 from picopg.server.auth.model import AuthenticatedReplica, PrincipalSession
 from picopg.server.classroom.roster import ClassRoster, TeachingDirectory
@@ -246,6 +246,51 @@ def _call(base: str, path: str, token: str, method: str = "GET", value: object |
     except urllib.error.HTTPError as error:
         with error:
             return error.code, json.loads(error.read())
+
+
+
+class AiSwitchTest(unittest.TestCase):
+    def test_an_assignment_without_ai_turns_the_course_ai_and_the_tutor_off_while_it_is_open(self) -> None:
+        import http.client
+
+        from picopg.server.ai.access import AiAccess
+        from tests.test_ai_agent import MESSAGES, TOOLS, FakeAgent, post
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            sessions = [PrincipalSession.create(name, "device", f"{name}-token", {}, ["playgrounds"]) for name in ("t1", "s1")]
+            server = PicoPGHttpServer(
+                ("127.0.0.1", 0), FileReplicaLogStore(root / "replica"), "op", root / "packages",
+                principal_sessions=sessions, course_agent=FakeAgent(), ai_access=AiAccess(["s1"]),
+            )
+            server.class_rosters.replace("c1", ["t1"], ["s1"])
+            server.assignments = AssignmentService(server, server.class_rosters.directory, lambda: RELEASES)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            connection = http.client.HTTPConnection(*server.server_address)
+            course = {"playgroundId": "hanoi", "versionId": "v1", "messages": MESSAGES, "tools": TOOLS}
+            other = {**course, "playgroundId": "maze"}
+            tutor = {"messages": MESSAGES[:1], "tools": []}
+            try:
+                quiz = server.assignments.publish("t1", {"classId": "c1", "playgroundId": "hanoi", "title": "小测", "ai": False})
+                self.assertFalse(quiz.ai)
+                status, error = post(connection, "s1-token", course)
+                self.assertEqual((status, error["error"]["code"]), (403, "ai.closed_by_assignment"))
+                self.assertIn("小测", error["error"]["message"])
+                self.assertEqual(post(connection, "s1-token", other)[0], 200, "other courses keep their AI")
+                self.assertEqual(post(connection, "s1-token", tutor, "pico.tutor")[0], 403, "nor can the tutor answer during the quiz")
+
+                server.assignments.revise("t1", quiz.assignment_id, {"ai": True})
+                self.assertEqual(post(connection, "s1-token", course)[0], 200, "turning AI back on")
+                server.assignments.revise("t1", quiz.assignment_id, {"ai": False, "closesAt": _iso(datetime.now(timezone.utc))})
+                self.assertEqual(post(connection, "s1-token", course)[0], 200, "a closed assignment no longer holds AI back")
+                with self.assertRaises(AssignmentError):
+                    server.assignments.revise("t1", quiz.assignment_id, {"ai": "no"})
+            finally:
+                connection.close()
+                server.shutdown()
+                server.server_close()
+                thread.join()
 
 
 if __name__ == "__main__":

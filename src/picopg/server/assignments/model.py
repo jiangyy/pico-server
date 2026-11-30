@@ -26,6 +26,8 @@ class AssignmentRevision:
     #: 从它起不再接收；None 一直接收。
     closes_at: datetime | None
     published_at: str
+    #: 做这份作业时能不能用 AI；关掉时服务端拒绝这门课的 AI 请求（例如测验）。
+    ai: bool = True
 
     def accepts(self, at: datetime) -> bool:
         return self.opens_at <= at and (self.closes_at is None or at < self.closes_at)
