@@ -61,6 +61,10 @@ class Broker:
 
     def open(self, run_id: str, seat: Seat | None) -> Mailbox:
         box = Mailbox(run_id, seat)
+        if seat is None:
+            # 老师后连上（或刷新了页面）：先补上已经在线的座位。
+            for present in self.seats(run_id):
+                box.offer(encode({"presence": {**present.value(), "online": True}}))
         with self._lock:
             self._boxes.append(box)
         if seat is not None:

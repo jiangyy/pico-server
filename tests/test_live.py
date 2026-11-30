@@ -109,6 +109,10 @@ class LiveLessonTest(unittest.TestCase):
                 seat = {"principalId": "s1", "replicaId": "laptop"}
                 self.assertEqual(teacher.next(), {"presence": {**seat, "online": True}})
                 self.assertEqual(_call(base, "/api/v1/teacher/lessons", "t1")[1]["lessons"][0]["seats"], [seat])
+                late = _Stream(base, f"/api/v1/live/{run}/events", "t1")
+                streams.append(late)
+                self.assertEqual(late.next(), {"presence": {**seat, "online": True}}, "a teacher who connects later sees who is here")
+                late.close()
 
                 state = {"kind": "state", "state": {"seq": 1, "segments": {"freeze": {"hold": ["navigate"]}}}}
                 self.assertEqual(_call(base, f"/api/v1/live/{run}/messages", "t1", "POST", {"to": seat, "message": state}),
