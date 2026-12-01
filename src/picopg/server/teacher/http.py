@@ -80,6 +80,6 @@ def _courses(handler: PicoRequestHandler) -> None:
         handler.error(405, "method.not_allowed", "method not allowed")
         return
     handler.send_json(200, {"courses": [
-        {"playgroundId": release.playground_id, "title": release.title or release.playground_id}
+        {"playgroundId": release.playground_id, "versionId": release.version_id, "title": release.title or release.playground_id}
         for release in handler.server.playgrounds.catalog()
     ]}, (("Cache-Control", "no-store"),))

@@ -95,10 +95,14 @@ class LiveLessonTest(unittest.TestCase):
                                        {"classId": "c1", "playgroundId": "hanoi"})[0], 404)
                 self.assertEqual(_call(base, "/api/v1/teacher/lessons", "t1", "POST",
                                        {"classId": "c1", "playgroundId": "maze"})[0], 400)
-                status, opened = _call(base, "/api/v1/teacher/lessons", "t1", "POST", {"classId": "c1", "playgroundId": "hanoi"})
+                self.assertEqual(_call(base, "/api/v1/teacher/lessons", "t1", "POST",
+                                       {"classId": "c1", "playgroundId": "hanoi", "versionId": "v0"})[0], 400)
+                status, opened = _call(base, "/api/v1/teacher/lessons", "t1", "POST",
+                                       {"classId": "c1", "playgroundId": "hanoi", "versionId": "v1"})
                 self.assertEqual(status, 201, opened)
+                self.assertEqual(opened["lesson"]["versionId"], "v1")
                 run = opened["lesson"]["runId"]
-                self.assertEqual([item["runId"] for item in _call(base, "/api/v1/live", "s1")[1]["lessons"]], [run])
+                self.assertEqual([(item["runId"], item["versionId"]) for item in _call(base, "/api/v1/live", "s1")[1]["lessons"]], [(run, "v1")])
                 self.assertEqual(_call(base, "/api/v1/live", "s2")[1], {"lessons": []})
                 self.assertEqual(_call(base, f"/api/v1/live/{run}/events", "s2")[0], 404)
 
@@ -157,8 +161,23 @@ class LiveLessonTest(unittest.TestCase):
                 service = LiveService(server.live.runs, server.live.broker, server.class_rosters.directory, lambda: RELEASES)
                 first = service.start("t1", {"classId": "c1", "playgroundId": "hanoi"})
                 second = service.start("t1", {"classId": "c1", "playgroundId": "hanoi"})
+                self.assertEqual(second.version_id, "v1")
                 self.assertEqual([run.run_id for run in service.of_teacher("t1")], [second.run_id])
                 self.assertIsNotNone(server.live.runs.get(first.run_id).ended_at)
+                reads = 0
+                real_read = store.read
+
+                def counted(log_id, after, limit):
+                    nonlocal reads
+                    page = real_read(log_id, after, limit)
+                    if log_id.endswith("/lessons") and page.records:
+                        reads += len(page.records)
+                    return page
+
+                store.read = counted  # type: ignore[method-assign]
+                self.assertEqual([run.run_id for run in service.of_student("s1")], [second.run_id])
+                self.assertEqual([run.run_id for run in service.of_student("s1")], [second.run_id])
+                self.assertEqual(reads, 0, "polling active lessons reuses the caught-up view instead of replaying logs")
             finally:
                 server.server_close()
 

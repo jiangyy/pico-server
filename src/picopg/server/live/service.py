@@ -29,15 +29,23 @@ class LiveService:
         self._releases = releases
 
     def start(self, teacher: str, body: object) -> LessonRun:
-        if not isinstance(body, Mapping) or set(body) != {"classId", "playgroundId"}:
+        if not isinstance(body, Mapping) or not set(body) <= {"classId", "playgroundId", "versionId"} or not {"classId", "playgroundId"} <= set(body):
             raise LessonError("body must contain classId and playgroundId")
         class_id = require_non_blank_text(body["classId"], "classId", error_type=LessonError)
         playground_id = require_non_blank_text(body["playgroundId"], "playgroundId", error_type=LessonError)
         if class_id not in self._taught(teacher):
             raise LessonNotFound("class is not yours")
-        if not any(release.playground_id == playground_id for release in self._releases()):
+        release = next((item for item in self._releases() if item.playground_id == playground_id), None)
+        if release is None:
             raise LessonError("playground is not published")
-        return self.runs.start(class_id, teacher, playground_id)
+        requested_version = body.get("versionId")
+        if requested_version is not None:
+            version_id = require_non_blank_text(requested_version, "versionId", error_type=LessonError)
+            if version_id != release.version_id:
+                raise LessonError("playground version is not current")
+        else:
+            version_id = release.version_id
+        return self.runs.start(class_id, teacher, playground_id, version_id)
 
     def end(self, teacher: str, run_id: str) -> LessonRun:
         run = self.teaching(teacher, run_id)
