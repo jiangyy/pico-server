@@ -92,8 +92,8 @@ class _Concept:
     answers: Counter[str] = field(default_factory=Counter)
     predicted: int = 0
     predicted_right: int = 0
-    # 最近几次强证据，按时间排列：(时间, 结论, 是否来自练习或回答)。只留最近 OUTCOMES_KEPT 条。
-    outcomes: list[tuple[str, str, bool]] = field(default_factory=list)
+    # 最近几次 AI 判定与预测题的结论，按时间排列：(时间, 结论)。只留最近 OUTCOMES_KEPT 条；它们只能说明不牢，不能说明学会。
+    outcomes: list[tuple[str, str]] = field(default_factory=list)
     misconceptions: Counter[str] = field(default_factory=Counter)
     # 助教在这个概念上带过的卡点：学生解开了（resolved），还是助教转去讲别的了（superseded）。
     coached: Counter[str] = field(default_factory=Counter)
@@ -105,9 +105,9 @@ class _Concept:
     teaching: list[tuple[EventKey, dict[str, object]]] = field(default_factory=list)
     first_taught: tuple[EventKey, str] | None = None
 
-    def outcome(self, verdict: str, at: str | None, judged: bool) -> None:
+    def outcome(self, verdict: str, at: str | None) -> None:
         # 多台设备的证据到达顺序不定：按时间插入，同一时间的保持到达顺序。
-        insort(self.outcomes, (at or "", verdict, judged), key=lambda item: item[0])
+        insort(self.outcomes, (at or "", verdict), key=lambda item: item[0])
         del self.outcomes[:-OUTCOMES_KEPT]
 
     def encounter(self, course: str, key: EventKey, taught: bool = False) -> None:
@@ -181,7 +181,7 @@ class Learner:
                 item = self.state(concept)
                 item.predicted += 1
                 item.predicted_right += data["correct"]
-                item.outcome("pass" if data["correct"] else "fail", at, False)
+                item.outcome("pass" if data["correct"] else "fail", at)
         elif kind == "ai.question":
             self.counts["explains" if data.get("explain") is True else "questions"] += 1
             # 讲稿正在讲的那一步说明问题在问什么；不在讲稿里时按学生的原话对应概念。
@@ -261,7 +261,7 @@ class Learner:
         for concept in found:
             item = self.state(concept)
             (item.practice if kind == "practice" else item.answers)[str(verdict)] += 1
-            item.outcome(str(verdict), at, True)
+            item.outcome(str(verdict), at)
         misconception = data.get("misconception")
         if isinstance(misconception, str) and misconception.strip() and verdict != "pass":
             entry = self.misconceptions.setdefault(misconception, {"id": misconception, "concepts": found, "count": 0, "course": course, "last": at})
@@ -281,10 +281,10 @@ class Learner:
     def profile(self) -> dict[str, object]:
         rows = []
         for concept, item in self.states.items():
-            state, anchor = _process_state(item)
+            state, anchor, independent = _process_state(item)
             if state is None and not _visible(item):
                 continue
-            row = _row(concept, item, self.concepts)
+            row = _row(concept, item, self.concepts, independent)
             if state is not None:
                 row["state"] = state
             if item.teaching:
@@ -336,15 +336,14 @@ def profile_of(evidence: Iterable[Mapping[str, object]], knowledge: Mapping[str,
     return learner.profile()
 
 
-def _row(concept: str, item: _Concept, concepts: Concepts) -> dict[str, object]:
-    last_two = item.outcomes[-2:]
-    last = last_two[-1][1] if last_two else None
+def _row(concept: str, item: _Concept, concepts: Concepts, independent: list[EventKey]) -> dict[str, object]:
+    last = item.outcomes[-1][1] if item.outcomes else None
     if last in ("partial", "fail") \
             or (item.predicted >= 2 and item.predicted_right / item.predicted < 0.5) \
             or any(count >= 2 for count in item.misconceptions.values()):
         status = "shaky"
-    # 掌握：最近两次都通过，其中至少一次是练习或回答；预测题是选择题，单靠它不算。
-    elif [verdict for _, verdict, _ in last_two] == ["pass", "pass"] and any(judged for _, _, judged in last_two):
+    # 掌握只有一个来源：教过以后，在另一门课里经课程判定独立做对。AI 的判定是模型的话，只能让它变不牢。
+    elif independent:
         status = "solid"
     else:
         status = "learning"
@@ -362,20 +361,14 @@ def _row(concept: str, item: _Concept, concepts: Concepts) -> dict[str, object]:
         row["coached"] = dict(item.coached)
     if item.misconceptions:
         row["misconceptions"] = [name for name, _ in item.misconceptions.most_common(3)]
-    times = [at for at, _, _ in item.outcomes if at]
+    times = [at for at, _ in item.outcomes if at]
     if times:
         row["lastPracticed"] = times[-1]
     if status == "solid":
-        # 复习间隔看最近连着通过了几次：忘了以后重新学会，从头一档开始。
-        streak = 0
-        for _, verdict, _ in reversed(item.outcomes):
-            if verdict != "pass":
-                break
-            streak += 1
-        passed_at = next((at for at, verdict, _ in reversed(item.outcomes) if verdict == "pass" and at), None)
-        if passed_at is not None:
-            days = REVIEW_DAYS[min(streak - 2, len(REVIEW_DAYS) - 1)]
-            row["reviewDue"] = client_instant((_parse(passed_at) + timedelta(days=days)).isoformat())
+        # 复习间隔看在几门课里独立用对过：用对的课越多，隔得越久；从最近一次算起。
+        days = REVIEW_DAYS[min(len(independent) - 1, len(REVIEW_DAYS) - 1)]
+        latest = max(independent)[0]
+        row["reviewDue"] = client_instant((_parse(latest) + timedelta(days=days)).isoformat())
     return row
 
 
@@ -481,9 +474,10 @@ def _coach_text(lines: list[str], limit: int) -> str | None:
     return "\n".join(kept) + ("\n…" if len(kept) < len(lines) else "")
 
 
-def _process_state(item: _Concept) -> tuple[str | None, tuple[EventKey, str] | None]:
+def _process_state(item: _Concept) -> tuple[str | None, tuple[EventKey, str] | None, list[EventKey]]:
+    """过程状态、第一次学会的锚点，以及最近一次卡点之后在别的课里独立做对的时间（每门课最近一次）。"""
     if not item.encounters:
-        return None, None
+        return None, None, []
     latest_key = max(last for _, last in item.encounters.values())
     independent = [
         (last, course) for course, (_, last) in item.solved.items()
@@ -501,7 +495,7 @@ def _process_state(item: _Concept) -> tuple[str | None, tuple[EventKey, str] | N
         solved = first if before[0] and first[0] and first > before else last if before[0] and last[0] and last > before else None
         if solved is not None:
             anchors.append((solved, course))
-    return state, min(anchors) if anchors else None
+    return state, min(anchors) if anchors else None, [last for last, _ in independent]
 
 
 def _visible(item: _Concept) -> bool:

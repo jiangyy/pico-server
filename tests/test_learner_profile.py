@@ -20,6 +20,7 @@ KNOWLEDGE = {
     "courses": {"sudoku": ["for", "break"], "hanoi": ["recursion"]},
     "migrations": {"1": {"loop": "for", "value": "variable"}},
 }
+PRACTICE = {**KNOWLEDGE, "courses": {**KNOWLEDGE["courses"], "practice-for": ["for"]}}
 
 
 def evidence(data, at=None, course="sudoku", session="s1"):
@@ -171,33 +172,38 @@ class ProfileRulesTest(unittest.TestCase):
 
     def test_times_from_devices_are_normalized_and_bad_ones_do_not_break_the_profile(self) -> None:
         profile = profile_of([
-            graded("pass", ["for"], "2026-11-01T18:00:00+08:00"),
-            answer("pass", ["for"], "2026-11-01T11:00:00Z"),
+            evidence({"kind": "coach.episode", "outcome": "hint", "concept": "for"}, "2026-11-01T18:00:00+08:00"),
+            evidence({"kind": "problem.ended", "outcome": "solved"}, "2026-11-01T11:00:00Z", course="practice-for"),
             graded("pass", ["break"], "not a time"),
-            graded("pass", ["break"], "2026-11-01T12:00:00"),
-        ], KNOWLEDGE)
+        ], PRACTICE)
         found = rows(profile)
-        # +08:00 的 18 点是 UTC 10 点：排在 11 点那次之前，复习从 11 点那次算起。
+        # +08:00 的 18 点是 UTC 10 点：排在 11 点那次独立做对之前，复习从 11 点算起。
+        self.assertEqual(found["for"]["status"], "solid")
         self.assertEqual(found["for"]["reviewDue"], "2026-11-02T11:00:00.000Z")
         self.assertEqual(profile["lastActive"], "2026-11-01T11:00:00.000Z")
         self.assertNotIn("reviewDue", found["break"], "no usable time, no review date, and no crash")
         self.assertEqual(due(profile, datetime(2026, 11, 3, tzinfo=timezone.utc)), ["for"])
 
-    def test_relearning_after_forgetting_starts_the_review_ladder_again(self) -> None:
-        history = [graded("pass", ["for"], f"2026-10-0{day}T10:00:00Z") for day in range(1, 6)]
-        history += [graded("fail", ["for"], "2026-10-06T10:00:00Z")]
-        history += [graded("pass", ["for"], "2026-10-07T10:00:00Z"), answer("pass", ["for"], "2026-10-08T10:00:00Z")]
-        found = rows(profile_of(history, KNOWLEDGE))
-        self.assertEqual(found["for"]["status"], "solid")
-        self.assertEqual(found["for"]["reviewDue"], "2026-10-09T10:00:00.000Z", "two passes in a row again: back to one day")
+    def test_each_more_course_solved_alone_spaces_the_review_further(self) -> None:
+        knowledge = {**PRACTICE, "courses": {**PRACTICE["courses"], "loops": ["for"]}}
+        history = [
+            evidence({"kind": "coach.episode", "outcome": "hint", "concept": "for"}, "2026-10-01T10:00:00Z"),
+            evidence({"kind": "problem.ended", "outcome": "solved"}, "2026-10-02T10:00:00Z", course="practice-for"),
+            evidence({"kind": "problem.ended", "outcome": "solved"}, "2026-10-05T10:00:00Z", course="loops"),
+        ]
+        self.assertEqual(rows(profile_of(history, knowledge))["for"]["reviewDue"], "2026-10-08T10:00:00.000Z", "two courses: three days")
 
     def test_a_course_sees_only_its_own_due_reviews(self) -> None:
-        profile = profile_of([graded("pass", ["recursion"], "2026-11-01T10:00:00Z"), answer("pass", ["recursion"], "2026-11-01T11:00:00Z")], KNOWLEDGE)
+        knowledge = {**PRACTICE, "courses": {**PRACTICE["courses"], "hanoi-2": ["recursion"]}}
+        profile = profile_of([
+            evidence({"kind": "coach.episode", "outcome": "hint", "concept": "recursion"}, "2026-11-01T10:00:00Z", course="hanoi"),
+            evidence({"kind": "problem.ended", "outcome": "solved"}, "2026-11-01T11:00:00Z", course="hanoi-2"),
+        ], knowledge)
         later = datetime(2026, 11, 5, tzinfo=timezone.utc)
-        self.assertEqual(for_course(profile, "hanoi", KNOWLEDGE, later)["due"], ["recursion"])
-        self.assertEqual(for_course(profile, "sudoku", KNOWLEDGE, later)["due"], [])
+        self.assertEqual(for_course(profile, "hanoi", knowledge, later)["due"], ["recursion"])
+        self.assertEqual(for_course(profile, "sudoku", knowledge, later)["due"], [])
 
-    def test_status_follows_the_strong_evidence(self) -> None:
+    def test_ai_judgments_never_make_a_concept_solid(self) -> None:
         profile = profile_of([
             evidence({"kind": "script.step", "script": "x", "step": 0, "concepts": ["variable"]}),
             graded("pass", ["for"], "2026-11-01T10:00:00Z"),
@@ -207,12 +213,20 @@ class ProfileRulesTest(unittest.TestCase):
         ], KNOWLEDGE)
         found = rows(profile)
         self.assertEqual(found["variable"]["status"], "learning", "only seen in a lesson")
-        self.assertEqual(found["for"]["status"], "solid", "the last two judgments both passed")
+        self.assertEqual(found["for"]["status"], "learning", "the model saying pass twice is not mastery")
+        self.assertNotIn("reviewDue", found["for"])
         self.assertEqual(found["break"]["status"], "shaky", "the latest judgment failed")
-        self.assertEqual([row["concept"] for row in profile["concepts"]], ["break", "variable", "for"], "weakest first")
-        self.assertEqual(found["for"]["reviewDue"], "2026-11-02T11:00:00.000Z", "first review a day after the last pass")
-        self.assertEqual(due(profile, datetime(2026, 11, 3, tzinfo=timezone.utc)), ["for"])
-        self.assertEqual(due(profile, datetime(2026, 11, 2, tzinfo=timezone.utc)), [])
+        self.assertEqual([row["concept"] for row in profile["concepts"]], ["break", "for", "variable"], "weakest first")
+        self.assertEqual(due(profile, datetime(2026, 11, 3, tzinfo=timezone.utc)), [])
+
+    def test_a_later_ai_failure_still_marks_a_solid_concept_shaky(self) -> None:
+        history = [
+            evidence({"kind": "coach.episode", "outcome": "hint", "concept": "for"}, "2026-11-01T10:00:00Z"),
+            evidence({"kind": "problem.ended", "outcome": "solved"}, "2026-11-02T10:00:00Z", course="practice-for"),
+        ]
+        self.assertEqual(rows(profile_of(history, PRACTICE))["for"]["status"], "solid")
+        history.append(answer("fail", ["for"], "2026-11-03T10:00:00Z"))
+        self.assertEqual(rows(profile_of(history, PRACTICE))["for"]["status"], "shaky", "weak signals can still lower it")
 
     def test_predictions_alone_never_make_a_concept_solid(self) -> None:
         right = evidence({"kind": "script.prediction", "script": "x", "step": 1, "choice": 0, "correct": True, "concepts": ["for"]})
