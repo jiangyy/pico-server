@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Protocol
 from urllib.request import Request, urlopen
 
@@ -19,6 +20,19 @@ class Meter(Protocol):
 
 class CourseAiError(Exception):
     pass
+
+
+class ClientGone(Exception):
+    """提问的客户端已经断开：不再调用模型，也不换下一个模型。不是模型失败。"""
+
+
+#: 这次请求的客户端走了没有：HTTP 层设上，模型每次发请求前、流式每到一段时问它。没设时（离线评测）当作一直在。
+client_gone: ContextVar[Callable[[], bool] | None] = ContextVar("picopg_ai_client_gone", default=None)
+
+
+def _gone() -> bool:
+    check = client_gone.get()
+    return check is not None and check()
 
 
 class ChatModel(Protocol):
@@ -100,6 +114,8 @@ class OpenAiCompatibleChatModel:
             self.meter.spend((len(json.dumps(request, ensure_ascii=False)) + len(answer)) // 3)
 
     def _message(self, request: dict[str, object], *, timeout: float) -> dict[str, object]:
+        if _gone():
+            raise ClientGone()
         self._charge()
         try:
             with urlopen(self._request(request), timeout=timeout) as response:
@@ -128,6 +144,8 @@ class OpenAiCompatibleChatModel:
         reasoning: list[str] = []
         calls: dict[int, dict[str, object]] = {}
         usage: dict[str, object] | None = None
+        if _gone():
+            raise ClientGone()
         self._charge()
         try:
             with urlopen(self._request({**request, "stream": True, "stream_options": {"include_usage": True}}), timeout=timeout) as response:
@@ -141,6 +159,9 @@ class OpenAiCompatibleChatModel:
                     # 有的 provider 用空的 data 行保活：跳过，不当作坏数据。
                     if not data:
                         continue
+                    # 推理阶段没有正文要写回，靠写不出发现不了断开：每到一段问一次，走了就关掉上游连接。
+                    if _gone():
+                        raise _Interrupted(ClientGone())
                     chunk = json.loads(data)
                     if isinstance(chunk.get("usage"), dict):
                         usage = chunk["usage"]

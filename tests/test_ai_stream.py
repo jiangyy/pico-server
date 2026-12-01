@@ -5,7 +5,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from picopg.server.ai.model import CourseAiError, OpenAiCompatibleChatModel
+from picopg.server.ai.model import ClientGone, CourseAiError, FallbackModel, OpenAiCompatibleChatModel, client_gone
 
 CHUNKS = [
     {"choices": [{"delta": {"reasoning_content": "想一想"}}]},
@@ -71,3 +71,39 @@ class StreamingModelTest(unittest.TestCase):
     def test_an_unreachable_model_is_a_model_failure(self) -> None:
         with self.assertRaises(CourseAiError):
             OpenAiCompatibleChatModel("http://127.0.0.1:9", "m").step([], [], lambda _: None)
+
+
+class ClientGoneTest(unittest.TestCase):
+    def setUp(self) -> None:
+        Upstream.bodies.clear()
+        self.server = HTTPServer(("127.0.0.1", 0), Upstream)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        host, port = self.server.server_address
+        self.model = OpenAiCompatibleChatModel(f"http://{host}:{port}", "m")
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+    def test_no_model_call_starts_after_the_client_left(self) -> None:
+        charged = []
+        self.model.meter = type("Meter", (), {"charge": lambda _self: charged.append(1), "spend": lambda _self, tokens: None})()
+        token = client_gone.set(lambda: True)
+        try:
+            with self.assertRaises(ClientGone):
+                self.model.step([{"role": "user", "content": "hi"}], [], lambda _: None)
+            with self.assertRaises(ClientGone):
+                FallbackModel([self.model, self.model]).step([{"role": "user", "content": "hi"}], [])
+        finally:
+            client_gone.reset(token)
+        assert Upstream.bodies == [] and charged == [], "nothing is sent upstream or charged, and no fallback model is tried"
+
+    def test_a_stream_stops_reading_upstream_once_the_client_left_even_while_only_reasoning(self) -> None:
+        checks = []
+        token = client_gone.set(lambda: checks.append(1) or len(checks) > 1)
+        try:
+            with self.assertRaises(ClientGone):
+                self.model.step([{"role": "user", "content": "hi"}], [], lambda _: None)
+        finally:
+            client_gone.reset(token)
+        assert len(Upstream.bodies) == 1

@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import json
+import select
+import socket
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from picopg.server.ai.budget import AiLimited, current_principal
 from picopg.server.ai.step import step_request
-from picopg.server.ai.model import CourseAiError
+from picopg.server.ai.model import ClientGone, CourseAiError, client_gone
 from picopg.server.learner import due, for_coach, for_course
 from picopg.server.replication import ResponseSent, logger
 
@@ -36,6 +38,9 @@ def _guarded(handler: PicoRequestHandler, label: str, body: Callable[[], None]) 
         handler.error(502, "ai.reply.invalid", str(error))
     except AiLimited as error:
         handler.error(429, "ai.limited", str(error))
+    except ClientGone:
+        # 没有人在等回答：不写响应，关掉连接。
+        handler.close_connection = True
 
 
 def _step(handler: PicoRequestHandler) -> None:
@@ -59,6 +64,7 @@ def _step(handler: PicoRequestHandler) -> None:
         learner = _process(handler, principal, course_id)
     else:
         learner = None
+    client_gone.set(lambda: _disconnected(handler))
     run = lambda on_text: prompt.run(service, course, parsed, on_text, learner)  # noqa: E731
     if "application/x-ndjson" in (handler.headers.get("Accept") or ""):
         _stream(handler, run)
@@ -96,7 +102,7 @@ def _stream(handler: PicoRequestHandler, run: Callable[[Callable[[str], None] | 
 
     try:
         turn = run(lambda text: line({"text": text}))
-    except (BrokenPipeError, ConnectionResetError):
+    except (BrokenPipeError, ConnectionResetError, ClientGone):
         raise ResponseSent() from None
     except CourseAiError as error:
         line({"error": {"code": "ai.reply.invalid", "message": str(error)}})
@@ -110,6 +116,16 @@ def _stream(handler: PicoRequestHandler, run: Callable[[Callable[[str], None] | 
         raise ResponseSent() from None
     line({"turn": turn})
     raise ResponseSent()
+
+
+def _disconnected(handler: PicoRequestHandler) -> bool:
+    """请求体已经读完：连接上变得可读而读不到字节，就是客户端关了连接。"""
+    connection = handler.connection
+    try:
+        readable, _, _ = select.select([connection], [], [], 0)
+        return bool(readable) and connection.recv(1, socket.MSG_PEEK) == b""
+    except (OSError, ValueError):
+        return True
 
 
 def _permitted(handler: PicoRequestHandler) -> str | None:
