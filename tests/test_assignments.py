@@ -226,6 +226,21 @@ class AssignmentHttpTest(unittest.TestCase):
                 self.assertEqual(_call(base, "/api/v1/teacher/courses", "t1-token"), (200, {"courses": []}))
                 self.assertEqual(_call(base, "/api/v1/teacher/courses", "t2-token")[0], 401)
 
+                reads = 0
+                real_read = store.read
+
+                def counted(log_id, after, limit):
+                    nonlocal reads
+                    page = real_read(log_id, after, limit)
+                    if log_id.endswith("/assignments") and page.records:
+                        reads += len(page.records)
+                    return page
+
+                store.read = counted  # type: ignore[method-assign]
+                self.assertIsNone(server.assignments.without_ai("s1", "hanoi"))
+                self.assertIsNone(server.assignments.without_ai("s1", "hanoi"))
+                self.assertEqual(reads, 0, "checking AI policy reuses the caught-up assignment projection")
+
                 authorization = server.log_authorization
                 self.assertEqual(authorization.access(AuthenticatedReplica("s1", "device"), feed_log_id("s1")), "read")
                 self.assertIsNone(authorization.access(AuthenticatedReplica("s1", "device"), feed_log_id("s2")))

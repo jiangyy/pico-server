@@ -23,7 +23,7 @@ from picopg.server.assignments.protocol import (
     time_value,
 )
 from picopg.server.classroom.roster import TeachingDirectory
-from picopg.server.common.reads import read_all
+from picopg.server.common.reads import read_after
 from picopg.server.common.validation import require_non_blank_text
 from picopg.server.playgrounds.releases import PlaygroundRelease
 from picopg.replica import Position, ReplicaLogStore, ReplicatedRecord, record_id_of
@@ -66,6 +66,8 @@ class AssignmentService:
         self._releases = releases
         self._clock = clock
         self._lock = threading.Lock()
+        self._cursors: dict[str, Position] = {}
+        self._revisions: dict[str, AssignmentRevision] = {}
 
     def publish(self, teacher: str, body: object) -> AssignmentRevision:
         fields = _body(body, _PUBLISH, required=("classId", "playgroundId", "title"))
@@ -121,35 +123,41 @@ class AssignmentService:
         return self._append(_checked(replace(current, **changes)))
 
     def latest(self, assignment_id: str) -> AssignmentRevision | None:
-        return self._current().get(assignment_id)
+        with self._lock:
+            return self._current_unlocked().get(assignment_id)
 
     def without_ai(self, student: str, playground_id: str | None) -> AssignmentRevision | None:
         """此刻在收、关了 AI 的那份作业：给了课程只看这门课的，没给（跨课程的问答）看这个学生所有在收的作业。"""
         now = self._clock()
-        return next((
-            item for item in self._current().values()
-            if not item.ai and student in item.assignees and item.accepts(now)
-            and (playground_id is None or item.playground_id == playground_id)
-        ), None)
+        with self._lock:
+            return next((
+                item for item in self._current_unlocked().values()
+                if not item.ai and student in item.assignees and item.accepts(now)
+                and (playground_id is None or item.playground_id == playground_id)
+            ), None)
 
     def of_classes(self, class_ids: Iterable[str]) -> tuple[AssignmentRevision, ...]:
         wanted = frozenset(class_ids)
-        return tuple(item for item in self._current().values() if item.class_id in wanted)
+        with self._lock:
+            return tuple(item for item in self._current_unlocked().values() if item.class_id in wanted)
 
-    def _current(self) -> dict[str, AssignmentRevision]:
-        current: dict[str, AssignmentRevision] = {}
+    def _current_unlocked(self) -> dict[str, AssignmentRevision]:
         for log_id in sorted(self._store.log_ids()):
             class_id = class_of_log(log_id)
             if class_id is None:
                 continue
-            for record in read_all(self._store, log_id):
+            after = self._cursors.get(log_id)
+            for record in read_after(self._store, log_id, after):
                 revision = decode_published(record, class_id)
-                current[revision.assignment_id] = revision
-        return current
+                self._revisions[revision.assignment_id] = revision
+                after = record.position
+            if after is not None:
+                self._cursors[log_id] = after
+        return self._revisions
 
     def _append(self, revision: AssignmentRevision) -> AssignmentRevision:
         with self._lock:
-            for other in self._current().values():
+            for other in self._current_unlocked().values():
                 if (
                     other.assignment_id != revision.assignment_id
                     and other.playground_id == revision.playground_id
@@ -159,7 +167,9 @@ class AssignmentService:
                     raise AssignmentConflict(f"“{other.title}” is still open for this course")
             log_id = class_assignments_log_id(revision.class_id)
             record = self._write(log_id, published_data(revision))
-            published = replace(revision, revision=record.id)
+            published = decode_published(record, revision.class_id)
+            self._revisions[published.assignment_id] = published
+            self._cursors[log_id] = record.position
             # Feed 是投影：班级 Log 已经是事实，Feed 写到一半也能从它重建。
             for student in published.assignees:
                 self._write(feed_log_id(student), assigned_data(published))
