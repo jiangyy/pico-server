@@ -60,7 +60,7 @@ class ProfileRulesTest(unittest.TestCase):
             evidence({"kind": "coach.episode", "outcome": "hint", "gap": "expression", "concept": "for",
                       "method": "explain", "depth": "explain", "moves": 2, "waitedMs": 3000},
                      "2026-11-01T10:05:00Z", course="sudoku"),
-            evidence({"kind": "problem.ended", "outcome": "solved", "attempts": 2, "activeMs": 30_000},
+            evidence({"kind": "run.finished", "status": "ok", "solved": True},
                      "2026-11-02T10:00:00Z", course="practice-for"),
         ], {**KNOWLEDGE, "courses": {**KNOWLEDGE["courses"], "practice-for": ["for"]}})
         row = rows(profile)["for"]
@@ -106,14 +106,14 @@ class ProfileRulesTest(unittest.TestCase):
                      f"2026-11-01T10:0{index}:00Z", course="hanoi")
             for index, outcome in enumerate(("ghost", "answer"))
         ]
-        history.append(evidence({"kind": "problem.ended", "outcome": "solved"}, "2026-11-01T11:00:00Z", course="hanoi"))
+        history.append(evidence({"kind": "run.finished", "status": "ok", "solved": True}, "2026-11-01T11:00:00Z", course="hanoi"))
         self.assertEqual(rows(profile_of(history, KNOWLEDGE))["recursion"]["state"], "met")
 
     def test_a_later_struggle_moves_independent_back_to_the_taught_state(self) -> None:
         knowledge = {**KNOWLEDGE, "courses": {**KNOWLEDGE["courses"], "practice-for": ["for"]}}
         history = [
             evidence({"kind": "coach.episode", "outcome": "hint", "concept": "for"}, "2026-11-01T10:00:00Z"),
-            evidence({"kind": "problem.ended", "outcome": "solved"}, "2026-11-02T10:00:00Z", course="practice-for"),
+            evidence({"kind": "run.finished", "status": "ok", "solved": True}, "2026-11-02T10:00:00Z", course="practice-for"),
             evidence({"kind": "coach.episode", "outcome": "self", "concept": "for"}, "2026-11-03T10:00:00Z", course="hanoi"),
         ]
         self.assertEqual(rows(profile_of(history, knowledge))["for"]["state"], "taught")
@@ -127,6 +127,10 @@ class ProfileRulesTest(unittest.TestCase):
         self.assertEqual(row["reviewDue"], "2026-11-03T10:00:00.000Z")
         for data in ({"kind": "run.finished", "status": "ok", "solved": False}, {"kind": "run.finished", "status": "ok"}):
             self.assertNotIn("recursion", rows(profile_of([evidence(data, "2026-11-02T10:00:00Z", course="hanoi")], KNOWLEDGE)))
+
+    def test_the_coachs_problem_summary_is_not_a_verdict(self) -> None:
+        ended = evidence({"kind": "problem.ended", "outcome": "solved", "attempts": 1}, "2026-11-02T10:00:00Z", course="hanoi")
+        self.assertNotIn("recursion", rows(profile_of([ended], KNOWLEDGE)), "running the starter the coach saw as solved proves nothing")
 
     def test_a_course_where_the_coach_taught_it_does_not_count_even_from_the_course_verdict(self) -> None:
         history = [
@@ -175,7 +179,7 @@ class ProfileRulesTest(unittest.TestCase):
             "kind": "problem.ended", "outcome": "unfinished", "idea": "先递归搬上面的盘子", "attempts": 3,
             "activeMs": 42_000, "open": {"concept": "recursion", "gap": "plan", "method": "demo", "depth": "explain", "moves": 2},
         }, "2026-11-01T10:00:00Z", course="hanoi")
-        solved = evidence({"kind": "problem.ended", "outcome": "solved"}, "2026-11-02T10:00:00Z", course="hanoi")
+        solved = evidence({"kind": "run.finished", "status": "ok", "solved": True}, "2026-11-02T10:00:00Z", course="hanoi")
         self.assertEqual(profile_of([unfinished], KNOWLEDGE)["unfinished"], [{
             "course": "hanoi", "at": "2026-11-01T10:00:00.000Z", "idea": "先递归搬上面的盘子",
             "attempts": 3, "activeMs": 42_000,
@@ -187,7 +191,7 @@ class ProfileRulesTest(unittest.TestCase):
         knowledge = {**KNOWLEDGE, "courses": {**KNOWLEDGE["courses"], "practice-for": ["for"]}}
         first = evidence({"kind": "coach.episode", "outcome": "hint", "concept": "for", "method": "explain"},
                          "2026-11-01T10:00:00Z")
-        later = evidence({"kind": "problem.ended", "outcome": "solved"}, "2026-11-02T10:00:00Z", course="practice-for")
+        later = evidence({"kind": "run.finished", "status": "ok", "solved": True}, "2026-11-02T10:00:00Z", course="practice-for")
         self.assertEqual(profile_of([first, later], knowledge), profile_of([later, first], knowledge))
 
     def test_coach_episodes_count_per_concept_without_changing_mastery(self) -> None:
@@ -205,7 +209,7 @@ class ProfileRulesTest(unittest.TestCase):
     def test_times_from_devices_are_normalized_and_bad_ones_do_not_break_the_profile(self) -> None:
         profile = profile_of([
             evidence({"kind": "coach.episode", "outcome": "hint", "concept": "for"}, "2026-11-01T18:00:00+08:00"),
-            evidence({"kind": "problem.ended", "outcome": "solved"}, "2026-11-01T11:00:00Z", course="practice-for"),
+            evidence({"kind": "run.finished", "status": "ok", "solved": True}, "2026-11-01T11:00:00Z", course="practice-for"),
             graded("pass", ["break"], "not a time"),
         ], PRACTICE)
         found = rows(profile)
@@ -220,8 +224,8 @@ class ProfileRulesTest(unittest.TestCase):
         knowledge = {**PRACTICE, "courses": {**PRACTICE["courses"], "loops": ["for"]}}
         history = [
             evidence({"kind": "coach.episode", "outcome": "hint", "concept": "for"}, "2026-10-01T10:00:00Z"),
-            evidence({"kind": "problem.ended", "outcome": "solved"}, "2026-10-02T10:00:00Z", course="practice-for"),
-            evidence({"kind": "problem.ended", "outcome": "solved"}, "2026-10-05T10:00:00Z", course="loops"),
+            evidence({"kind": "run.finished", "status": "ok", "solved": True}, "2026-10-02T10:00:00Z", course="practice-for"),
+            evidence({"kind": "run.finished", "status": "ok", "solved": True}, "2026-10-05T10:00:00Z", course="loops"),
         ]
         self.assertEqual(rows(profile_of(history, knowledge))["for"]["reviewDue"], "2026-10-08T10:00:00.000Z", "two courses: three days")
 
@@ -229,7 +233,7 @@ class ProfileRulesTest(unittest.TestCase):
         knowledge = {**PRACTICE, "courses": {**PRACTICE["courses"], "hanoi-2": ["recursion"]}}
         profile = profile_of([
             evidence({"kind": "coach.episode", "outcome": "hint", "concept": "recursion"}, "2026-11-01T10:00:00Z", course="hanoi"),
-            evidence({"kind": "problem.ended", "outcome": "solved"}, "2026-11-01T11:00:00Z", course="hanoi-2"),
+            evidence({"kind": "run.finished", "status": "ok", "solved": True}, "2026-11-01T11:00:00Z", course="hanoi-2"),
         ], knowledge)
         later = datetime(2026, 11, 5, tzinfo=timezone.utc)
         self.assertEqual(for_course(profile, "hanoi", knowledge, later)["due"], ["recursion"])
@@ -254,7 +258,7 @@ class ProfileRulesTest(unittest.TestCase):
     def test_a_later_ai_failure_still_marks_a_solid_concept_shaky(self) -> None:
         history = [
             evidence({"kind": "coach.episode", "outcome": "hint", "concept": "for"}, "2026-11-01T10:00:00Z"),
-            evidence({"kind": "problem.ended", "outcome": "solved"}, "2026-11-02T10:00:00Z", course="practice-for"),
+            evidence({"kind": "run.finished", "status": "ok", "solved": True}, "2026-11-02T10:00:00Z", course="practice-for"),
         ]
         self.assertEqual(rows(profile_of(history, PRACTICE))["for"]["status"], "solid")
         history.append(answer("fail", ["for"], "2026-11-03T10:00:00Z"))

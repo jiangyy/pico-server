@@ -237,9 +237,8 @@ class Learner:
                 for concept in concepts:
                     self.state(concept).encounter(course, key)
         elif kind == "problem.ended" and data.get("outcome") in ("solved", "unfinished"):
+            # 助教的收尾只说这道题结束了、经过如何；做对没做对以课程在学生运行上给的判定为准（run.finished）。
             self._ended(course, key, _problem(data, course, at))
-            if data.get("outcome") == "solved":
-                self._solved(course, key)
         elif kind == "run.finished":
             error = data.get("error")
             if data.get("status") == "error" and isinstance(error, Mapping) and isinstance(error.get("type"), str):
