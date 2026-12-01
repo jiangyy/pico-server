@@ -118,6 +118,38 @@ class ProfileRulesTest(unittest.TestCase):
         ]
         self.assertEqual(rows(profile_of(history, knowledge))["for"]["state"], "taught")
 
+    def test_a_student_who_never_got_stuck_is_independent_from_the_course_verdict(self) -> None:
+        solved = evidence({"kind": "run.finished", "status": "ok", "returncode": 0, "error": None, "solved": True},
+                          "2026-11-02T10:00:00Z", course="hanoi")
+        row = rows(profile_of([solved], KNOWLEDGE))["recursion"]
+        self.assertEqual((row["state"], row["status"]), ("independent", "solid"), "no AI was there, the course says it is solved")
+        self.assertEqual(row["anchor"], {"course": "hanoi", "at": "2026-11-02T10:00:00.000Z"})
+        self.assertEqual(row["reviewDue"], "2026-11-03T10:00:00.000Z")
+        for data in ({"kind": "run.finished", "status": "ok", "solved": False}, {"kind": "run.finished", "status": "ok"}):
+            self.assertNotIn("recursion", rows(profile_of([evidence(data, "2026-11-02T10:00:00Z", course="hanoi")], KNOWLEDGE)))
+
+    def test_a_course_where_the_coach_taught_it_does_not_count_even_from_the_course_verdict(self) -> None:
+        history = [
+            evidence({"kind": "coach.episode", "outcome": "hint", "concept": "recursion"}, "2026-11-01T10:00:00Z", course="hanoi"),
+            evidence({"kind": "run.finished", "status": "ok", "solved": True}, "2026-11-01T10:10:00Z", course="hanoi"),
+        ]
+        self.assertEqual(rows(profile_of(history, KNOWLEDGE))["recursion"]["state"], "taught")
+
+    def test_getting_stuck_after_solving_alone_takes_independence_back(self) -> None:
+        history = [
+            evidence({"kind": "run.finished", "status": "ok", "solved": True}, "2026-11-01T10:00:00Z", course="practice-for"),
+            evidence({"kind": "coach.episode", "outcome": "hint", "concept": "for"}, "2026-11-02T10:00:00Z", course="sudoku"),
+        ]
+        self.assertEqual(rows(profile_of(history, PRACTICE))["for"]["state"], "taught")
+        later = evidence({"kind": "run.finished", "status": "ok", "solved": True}, "2026-11-03T10:00:00Z", course="practice-for")
+        self.assertEqual(rows(profile_of([*history, later], PRACTICE))["for"]["state"], "independent")
+
+    def test_a_solved_run_closes_an_unfinished_problem_in_any_arrival_order(self) -> None:
+        unfinished = evidence({"kind": "problem.ended", "outcome": "unfinished", "attempts": 3}, "2026-11-01T10:00:00Z", course="hanoi")
+        solved = evidence({"kind": "run.finished", "status": "ok", "solved": True}, "2026-11-02T10:00:00Z", course="hanoi")
+        self.assertEqual(profile_of([unfinished, solved], KNOWLEDGE)["unfinished"], [])
+        self.assertEqual(profile_of([solved, unfinished], KNOWLEDGE)["unfinished"], [])
+
     def test_lacks_are_mapped_to_concepts_and_unknown_ones_are_kept(self) -> None:
         profile = profile_of([
             evidence({"kind": "coach.lacks", "lacks": [

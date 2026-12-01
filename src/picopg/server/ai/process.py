@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-LEGEND = "碰到过＝只见过这个点；教过＝以前教过并且他自己解开了；后来独立用对＝他在别的题里自己用对了。"
+LEGEND = "碰到过＝只见过这个点；教过＝以前教过并且他自己解开了；独立用对过＝在助教没教过它的题里自己做对了，而且之后没再卡住。"
 
 
 def process_section(learner: Mapping[str, object] | None, use: str) -> str:

@@ -35,7 +35,7 @@ EPISODE_OUTCOMES = {
 COACH_METHODS = ("locate", "explain", "recall", "demo", "answer")
 # 助教的提示词读的那一片过程画像：只给结论，不给整份画像。
 COACH_LIMIT = 600
-COACH_STATES = {"met": "碰到过", "taught": "教过", "independent": "后来独立用对"}
+COACH_STATES = {"met": "碰到过", "taught": "教过", "independent": "独立用对过"}
 COACH_OUTCOMES = {"self": "自己改对", "hint": "照提示改对", "ghost": "接受 ghost", "answer": "要了答案", "left": "没解开"}
 COACH_METHOD_TEXT = {"locate": "指出位置", "explain": "讲清原理", "recall": "指回写过的代码", "demo": "演示", "answer": "给出改法"}
 # 过程状态排在前面的先说：自己用过的比教过的更要紧。
@@ -99,7 +99,7 @@ class _Concept:
     coached: Counter[str] = field(default_factory=Counter)
     # 每门课第一次与最近一次暴露这个卡点；跨设备乱序到达时仍按事实时间比较。
     encounters: dict[str, tuple[EventKey, EventKey]] = field(default_factory=dict)
-    # 每门课第一次与最近一次独立做完；只有另一门课且晚于卡点，才算“自己会了”。
+    # 每门课第一次与最近一次经课程判定做对；助教没在那门课里教过它、且晚于别处的卡点，才算“自己会了”。
     solved: dict[str, tuple[EventKey, EventKey]] = field(default_factory=dict)
     # 最近三次助教介入；完整计数仍在 coached。
     teaching: list[tuple[EventKey, dict[str, object]]] = field(default_factory=list)
@@ -237,22 +237,32 @@ class Learner:
                 for concept in concepts:
                     self.state(concept).encounter(course, key)
         elif kind == "problem.ended" and data.get("outcome") in ("solved", "unfinished"):
-            problem = _problem(data, course, at)
-            current = self.problems.get(course)
-            if current is None or key > current[0]:
-                self.problems[course] = (key, problem)
-                if len(self.problems) > COURSES_TRACKED:
-                    oldest = min(self.problems, key=lambda found: self.problems[found][0])
-                    del self.problems[oldest]
+            self._ended(course, key, _problem(data, course, at))
             if data.get("outcome") == "solved":
-                for concept in self.concepts.courses.get(course, []):
-                    found_concept = self.concepts.id(concept)
-                    if found_concept is not None:
-                        self.state(found_concept).solved_course(course, key)
-        elif kind == "run.finished" and data.get("status") == "error":
+                self._solved(course, key)
+        elif kind == "run.finished":
             error = data.get("error")
-            if isinstance(error, Mapping) and isinstance(error.get("type"), str):
+            if data.get("status") == "error" and isinstance(error, Mapping) and isinstance(error.get("type"), str):
                 self.errors[error["type"]] += 1
+            # 课程自己的判定，学生在自己的代码上跑出来的；不管有没有 AI 在场。
+            if data.get("solved") is True:
+                self._solved(course, key)
+                self._ended(course, key, {"course": course, "at": at, "outcome": "solved"})
+
+    def _ended(self, course: str, key: EventKey, problem: dict[str, object]) -> None:
+        """每门课只留时间最晚的那次结束：晚到的旧记录不会把做对的题重新打开。"""
+        current = self.problems.get(course)
+        if current is None or key > current[0]:
+            self.problems[course] = (key, problem)
+            if len(self.problems) > COURSES_TRACKED:
+                oldest = min(self.problems, key=lambda found: self.problems[found][0])
+                del self.problems[oldest]
+
+    def _solved(self, course: str, key: EventKey) -> None:
+        for concept in self.concepts.courses.get(course, []):
+            found = self.concepts.id(concept)
+            if found is not None:
+                self.state(found).solved_course(course, key)
 
     def _judged(self, found: list[str], data: Mapping[str, object], at: str | None, course: str, kind: str) -> None:
         verdict = data.get("verdict")
@@ -342,7 +352,7 @@ def _row(concept: str, item: _Concept, concepts: Concepts, independent: list[Eve
             or (item.predicted >= 2 and item.predicted_right / item.predicted < 0.5) \
             or any(count >= 2 for count in item.misconceptions.values()):
         status = "shaky"
-    # 掌握只有一个来源：教过以后，在另一门课里经课程判定独立做对。AI 的判定是模型的话，只能让它变不牢。
+    # 掌握只有一个来源：经课程判定独立做对，且晚于最近一次卡点。AI 的判定是模型的话，只能让它变不牢。
     elif independent:
         status = "solid"
     else:
@@ -475,14 +485,17 @@ def _coach_text(lines: list[str], limit: int) -> str | None:
 
 
 def _process_state(item: _Concept) -> tuple[str | None, tuple[EventKey, str] | None, list[EventKey]]:
-    """过程状态、第一次学会的锚点，以及最近一次卡点之后在别的课里独立做对的时间（每门课最近一次）。"""
-    if not item.encounters:
-        return None, None, []
-    latest_key = max(last for _, last in item.encounters.values())
+    """过程状态、第一次学会的锚点，以及独立做对的时间（每门课最近一次）。
+
+    独立做对：课程判定做对，助教在那门课里没在这个概念上开过口，并且晚于别的课里最近一次卡点；从没卡过的，做对就算。
+    """
+    latest = max((last for _, last in item.encounters.values()), default=None)
     independent = [
         (last, course) for course, (_, last) in item.solved.items()
-        if course not in item.encounters and latest_key[0] and last[0] and last > latest_key
+        if course not in item.encounters and last[0] and (latest is None or (latest[0] and last > latest))
     ]
+    if not item.encounters and not independent:
+        return None, None, []
     state = "independent" if independent else "taught" if item.first_taught is not None else "met"
     anchors = [] if item.first_taught is None else [item.first_taught]
     for course, (first, last) in item.solved.items():
@@ -490,6 +503,8 @@ def _process_state(item: _Concept) -> tuple[str | None, tuple[EventKey, str] | N
             continue
         prior = [encounter_first for other, (encounter_first, _) in item.encounters.items() if other != course]
         if not prior:
+            if first[0]:
+                anchors.append((first, course))
             continue
         before = min(prior)
         solved = first if before[0] and first[0] and first > before else last if before[0] and last[0] and last > before else None

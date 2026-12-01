@@ -164,8 +164,8 @@ def _learner(learner: dict[str, object] | None) -> str:
         return ""
     return (
         "\n\n学生画像（JSON；用来决定教什么、问什么，不要念给学生听）。"
-        "status：shaky 不牢、learning 在学、solid 掌握（教过以后在另一门课里经课程判定独立做对；你和其他 AI 的判定不会让它变成 solid）；misconceptions：反复出现的误区；open：没做完的练习；due：该复习的概念；"
-        "state：met 碰到过、taught 教过、independent 后来在别的题里独立用对（这个概念在编程过程上的状态）；"
+        "status：shaky 不牢、learning 在学、solid 掌握（经课程判定独立做对，且晚于最近一次卡点；你和其他 AI 的判定不会让它变成 solid）；misconceptions：反复出现的误区；open：没做完的练习；due：该复习的概念；"
+        "state：met 碰到过、taught 教过、independent 独立用对过：在助教没教过它的题里做对，且晚于最近一次卡点（这个概念在编程过程上的状态）；"
         "taught：在哪门课教过他、怎么教的、最后是照提示改对的还是自己解开的；anchor：他第一次学会这个概念的那门课，打比方时用；"
         "unfinished：没做完的题；"
         "habits.askedBeforeSubmit：交练习前平均问 AI 几次（低说明先自己试，是好习惯）；habits.attemptsToPass：平均第几次交才通过。\n"
