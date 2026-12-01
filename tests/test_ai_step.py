@@ -44,7 +44,7 @@ class FakeAgent:
 
 class StepRequestTest(unittest.TestCase):
     def test_every_prompt_is_named_by_its_teacher_and_purpose(self) -> None:
-        self.assertEqual(sorted(PROMPTS), ["coach.debrief", "coach.diagnose", "coach.follow", "coach.hint", "course.agent", "pico.tutor"])
+        self.assertEqual(sorted(PROMPTS), ["coach.agent", "coach.debrief", "coach.diagnose", "coach.follow", "coach.hint", "course.agent", "pico.tutor"])
 
     def test_the_envelope_and_the_input_are_both_checked(self) -> None:
         name, _, course, parsed = step_request({"prompt": "coach.follow", "course": COURSE, "input": {"reference": None, "thread": THREAD}})
@@ -113,6 +113,26 @@ class StepRouteTest(unittest.TestCase):
         self.assertEqual(self.post(follow, token="wrong")[0], 401)
         self.assertEqual(self.post({**follow, "prompt": "nope"})[0], 400)
         self.assertEqual(self.post({"prompt": "coach.debrief", "course": COURSE, "input": {"source": "x", "facts": "y"}})[0], 503)
+
+    def test_background_coach_leaves_reserved_quota_for_the_student_to_ask(self) -> None:
+        from picopg.server.ai.budget import AiBudget, current_background, current_principal
+
+        budget = AiBudget(per_hour=3)
+        self.assertEqual(budget.background_per_hour, 2)
+        p = current_principal.set("student")
+        b = current_background.set(True)
+        try:
+            budget.charge()
+            budget.charge()
+            with self.assertRaises(Exception):
+                budget.charge()
+            current_background.set(False)
+            budget.charge()
+            with self.assertRaises(Exception):
+                budget.charge()
+        finally:
+            current_background.reset(b)
+            current_principal.reset(p)
 
 
 if __name__ == "__main__":

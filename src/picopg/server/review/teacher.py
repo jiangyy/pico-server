@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
-from picopg.server.ai.budget import AiLimited, current_principal
+from picopg.server.ai.budget import AiLimited, current_background, current_principal
 from picopg.server.ai.model import CourseAiError
 from picopg.server.classroom.roster import ClassRosterError
 from picopg.server.learner import for_course
@@ -68,6 +68,7 @@ def dispatch_teacher(handler: PicoRequestHandler, path: str) -> bool:
                 handler.error(403, "ai.not_permitted", "AI is not enabled for this teacher")
                 return True
             current_principal.set(identity.principal_id)
+            current_background.set(False)
             source = detail_value(handler.server.store, handler.server.comments, submission)["source"]
             release = next((item for item in handler.server.playgrounds.catalog() if item.playground_id == submission.playground_id), None)
             learner = for_course(

@@ -22,7 +22,8 @@ class AiBudgetTest(unittest.TestCase):
 
         now = [0.0]
         budget = AiBudget(per_hour=2, daily_tokens=100, clock=lambda: now[0])
-        assert budget.admit("a") and budget.admit("a") and not budget.admit("a")
+        assert budget.admit("a", background=True) and not budget.admit("a", background=True), "background leaves foreground room"
+        assert budget.admit("a") and not budget.admit("a")
         assert budget.admit("b"), "one principal's use does not limit another"
         now[0] = 3600
         assert budget.admit("a"), "the hourly window slides"

@@ -68,6 +68,12 @@ PROMPTS: dict[str, Prompt] = {
         parse=lambda _course, value: tutor_request(value),
         run=lambda agent, _course, parsed, on_text, learner: agent.tutor(*parsed, on_text, learner=learner),  # type: ignore[attr-defined, misc]
     ),
+    "coach.agent": Prompt(
+        "course_agent", course=True, tools=True, process=False,
+        parse=lambda course, value: agent_request({**_course(course), **_fields(value)})[2:],
+        run=lambda agent, course, parsed, on_text, learner: agent.step(  # type: ignore[attr-defined]
+            course.playground_id, course.version_id, *parsed, on_text, learner=learner),  # type: ignore[union-attr, misc]
+    ),
     "coach.hint": Prompt(
         "course_hint", course=True, tools=False, process=True,
         parse=lambda course, value: hint_request({**_course(course), **_fields(value)})[2:],

@@ -7,7 +7,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from picopg.server.ai.budget import AiLimited, current_principal
+from picopg.server.ai.budget import AiLimited, current_background, current_principal
 from picopg.server.ai.step import step_request
 from picopg.server.ai.model import ClientGone, CourseAiError, client_gone
 from picopg.server.learner import due, for_coach, for_course
@@ -65,6 +65,7 @@ def _step(handler: PicoRequestHandler) -> None:
     else:
         learner = None
     client_gone.set(lambda: _disconnected(handler))
+    current_background.set(name.startswith("coach."))
     run = lambda on_text: prompt.run(service, course, parsed, on_text, learner)  # noqa: E731
     if "application/x-ndjson" in (handler.headers.get("Accept") or ""):
         _stream(handler, run)

@@ -175,15 +175,15 @@ def load_token(data_dir: Path, argument: str | None) -> str:
 
 
 def load_ai_budget() -> AiBudget:
-    """PICOPG_AI_HOURLY：每个账号每小时的模型请求数（默认 120）；PICOPG_AI_DAILY_TOKENS：全站每天的 token 上限。"""
-    def positive(name: str) -> int | None:
+    """PICOPG_AI_HOURLY：每个账号每小时的模型请求数（默认 120）；PICOPG_AI_BACKGROUND_HOURLY：其中后台助教最多用多少（省略时 2/3）；PICOPG_AI_DAILY_TOKENS：全站每天的 token 上限。"""
+    def positive(name: str, allow_zero: bool = False) -> int | None:
         value = os.environ.get(name)
         if not value:
             return None
-        if not value.isdigit() or int(value) < 1:
-            raise ValueError(f"{name} must be a positive integer")
+        if not value.isdigit() or int(value) < (0 if allow_zero else 1):
+            raise ValueError(f"{name} must be a {'non-negative' if allow_zero else 'positive'} integer")
         return int(value)
-    return AiBudget(positive("PICOPG_AI_HOURLY") or 120, positive("PICOPG_AI_DAILY_TOKENS"))
+    return AiBudget(positive("PICOPG_AI_HOURLY") or 120, positive("PICOPG_AI_DAILY_TOKENS"), background_per_hour=positive("PICOPG_AI_BACKGROUND_HOURLY", allow_zero=True))
 
 
 def _csv(name: str) -> list[str]:
