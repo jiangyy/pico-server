@@ -126,6 +126,10 @@ class StudentSubmissionsTest(unittest.TestCase):
                     "submission-a",
                     "submission-b",
                 ]
+                assert [item["source"] for item in submissions] == [
+                    "print('A')\n",
+                    "print('B')\n",
+                ]
                 [comment] = submissions[0]["comments"]
                 assert {key: comment[key] for key in ("author", "text")} == {
                     "author": "teacher",
@@ -140,6 +144,30 @@ class StudentSubmissionsTest(unittest.TestCase):
                 status, listed = _get(base_url, "broken-token")
                 assert status == 200
                 assert listed["submissions"] == []  # type: ignore[index]
+
+                # 引用其他草稿修订的失败请求同样不破坏历史列表，只是省略 source。
+                other_rev_log = revision_log_id("broken", "other", "E")
+                other_rev = _record(other_rev_log, None, (), {
+                    "type": "draft.revised",
+                    "draftId": "other",
+                    "replicaId": "E",
+                    "source": "print('other')\n",
+                    "base": None,
+                })
+                assert store.append(other_rev_log, None, (other_rev,)).kind == "accepted"
+                bad_req_log = "principal/broken/submission/E/requests"
+                head = store.head(bad_req_log)
+                bad_req = _record(bad_req_log, head, (other_rev.position,), {
+                    "type": "submission.requested",
+                    "submissionId": "submission-bad-rev",
+                    "playgroundId": "lesson",
+                    "revision": other_rev.position.to_value(),
+                })
+                assert store.append(bad_req_log, head, (bad_req,)).kind == "accepted"
+                status, listed_bad = _get(base_url, "broken-token")
+                assert status == 200
+                assert [item["submissionId"] for item in listed_bad["submissions"]] == ["submission-bad-rev"]  # type: ignore[index]
+                assert "source" not in listed_bad["submissions"][0]  # type: ignore[index]
             finally:
                 server.shutdown()
                 server.server_close()

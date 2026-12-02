@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from picopg.replica import ReplicaLogStore
 from picopg.server.review.comments import CommentPublisher
+from picopg.server.submissions.protocol import SubmissionError, read_source
 from picopg.server.submissions.reader import SubmissionReader, distinct
 from picopg.server.submissions.views import receipt_value
 
@@ -9,6 +11,7 @@ def history_value(
     submissions: SubmissionReader,
     comments: CommentPublisher,
     principal_id: str,
+    store: ReplicaLogStore | None = None,
 ) -> dict[str, object]:
     comments_by_draft = {}
     values = []
@@ -34,6 +37,11 @@ def history_value(
             value["tag"] = submission.tag
         if submission.message is not None:
             value["message"] = submission.message
+        if store is not None:
+            try:
+                value["source"] = read_source(store, submission)
+            except SubmissionError:
+                pass
         value.update(receipt_value(submission))
         values.append(value)
     return {"submissions": values}

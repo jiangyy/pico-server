@@ -27,6 +27,7 @@ def dispatch_submissions(handler: PicoRequestHandler, path: str) -> bool:
                 handler.server.submissions,
                 handler.server.comments,
                 identity.principal_id,
+                store=handler.server.store,
             ),
             (("Cache-Control", "no-store"),),
         )
