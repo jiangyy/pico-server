@@ -115,7 +115,7 @@ class StepRouteTest(unittest.TestCase):
         self.assertEqual(self.post({"prompt": "coach.debrief", "course": COURSE, "input": {"source": "x", "facts": "y"}})[0], 503)
 
     def test_background_coach_leaves_reserved_quota_for_the_student_to_ask(self) -> None:
-        from picopg.server.ai.budget import AiBudget, current_background, current_principal
+        from picopg.server.ai.budget import AiBudget, AiLimited, current_background, current_principal
 
         budget = AiBudget(per_hour=3)
         self.assertEqual(budget.background_per_hour, 2)
@@ -124,11 +124,11 @@ class StepRouteTest(unittest.TestCase):
         try:
             budget.charge()
             budget.charge()
-            with self.assertRaises(Exception):
+            with self.assertRaises(AiLimited):
                 budget.charge()
             current_background.set(False)
             budget.charge()
-            with self.assertRaises(Exception):
+            with self.assertRaises(AiLimited):
                 budget.charge()
         finally:
             current_background.reset(b)
