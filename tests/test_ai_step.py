@@ -41,10 +41,13 @@ class FakeAgent:
     def tutor(self, messages, tools, on_text=None, learner=None):
         return {"content": f"tutor:{len(messages)}", "calls": []}
 
+    def author(self, messages, tools, on_text=None):
+        return {"content": f"author:{len(messages)}:{[tool['name'] for tool in tools]}", "calls": []}
+
 
 class StepRequestTest(unittest.TestCase):
     def test_every_prompt_is_named_by_its_teacher_and_purpose(self) -> None:
-        self.assertEqual(sorted(PROMPTS), ["coach.agent", "coach.debrief", "coach.diagnose", "coach.follow", "coach.hint", "course.agent", "pico.tutor"])
+        self.assertEqual(sorted(PROMPTS), ["authoring.agent", "coach.agent", "coach.debrief", "coach.diagnose", "coach.follow", "coach.hint", "course.agent", "pico.tutor"])
 
     def test_the_envelope_and_the_input_are_both_checked(self) -> None:
         name, _, course, parsed = step_request({"prompt": "coach.follow", "course": COURSE, "input": {"reference": None, "thread": THREAD}})
@@ -107,6 +110,8 @@ class StepRouteTest(unittest.TestCase):
         self.assertEqual([json.loads(line) for line in body.splitlines()], [{"text": "先"}, {"turn": {"content": "hanoi:1:[]", "calls": []}}])
         status, body = self.post({"prompt": "pico.tutor", "course": None, "input": {"messages": MESSAGES, "tools": []}})
         self.assertEqual(json.loads(body)["turn"]["content"], "tutor:1")
+        status, body = self.post({"prompt": "authoring.agent", "course": None, "input": {"messages": MESSAGES, "tools": [TOOL]}})
+        self.assertEqual(json.loads(body)["turn"]["content"], "author:1:['read']", "authoring runs outside any course, with its own system prompt and no learner profile")
 
     def test_refusals(self) -> None:
         follow = {"prompt": "coach.follow", "course": COURSE, "input": {"reference": None, "thread": THREAD}}

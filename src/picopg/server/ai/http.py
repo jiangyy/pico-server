@@ -58,7 +58,7 @@ def _step(handler: PicoRequestHandler) -> None:
         handler.error(503, "ai.unavailable", f"prompt {name} is not configured")
         return
     course_id = None if course is None else course.playground_id
-    if prompt.tools:
+    if prompt.tools and prompt.learner:
         learner = _learner(handler, principal, course_id)
     elif prompt.process:
         learner = _process(handler, principal, course_id)
