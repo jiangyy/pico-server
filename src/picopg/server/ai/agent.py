@@ -27,10 +27,6 @@ class CourseAgent(Protocol):
 
     def draft_comment(self, playground_id: str, version_id: str, source: str, learner: dict[str, object] | None = None) -> str: ...
 
-    def author(
-        self, messages: list[dict[str, object]], tools: list[dict[str, object]], on_text: Callable[[str], None] | None = None,
-    ) -> dict[str, object]: ...
-
 
 MAX_MESSAGES = 240
 MAX_CONTENT = 60_000
@@ -104,18 +100,6 @@ class CourseAgentService:
 最后一行是一句简短的鼓励。
 附有学生画像时，留意本次代码是否又出现画像里的误区或不牢的概念，有就点出来。"""
 
-    AUTHOR = """你在 Pico 的备课工具里帮中小学信息课老师改一节课的设计。老师用中文说要改什么，你用工具读课、提修改；老师预览后自己决定应用不应用，你不会直接改课件。
-
-怎么做：
-- 用户消息末尾的上下文是结构化的 JSON：哪节课、哪一版（version）、老师此刻在哪一页哪个阶段、选中了哪件教具、这次能改的范围（scope）。以它为准，不要猜。
-- 只读完成这件事需要的部分：lesson 看全课概要，slide、beat、object 看细节，library 查教具和活动模板。不要把整节课、整个教具库都读一遍。
-- 范围是 object、beat、slide 时只改那里，除非老师明说；不要动老师没提到的内容，也不要删掉已有的教学内容。
-- 用已有的教具、设定、阶段、关系、联动和活动模板来做；要改代码或文字，就改对应教具的设定。教具种类和设定的名字、形状以 library、object 查到的为准，不要猜。
-- 先 check；它报错就照报错查清楚再改，同样的错不要原样再交。一次没通过不是做不到。通过以后 propose，一轮只提一次。note 用老师的话说改了什么、到哪一页哪一阶段看。
-- 交了提议，用一两句话回复老师就结束。
-- 做不到的（要写新的教具代码、库里没有合适的教具、要求说不清）不要硬改，也不要提交：用一两句话说明为什么，或问清楚。
-- 回复不用 Markdown 标题，不说工具名、id 和 JSON。"""
-
     def __init__(self, model: ToolModel, skills: CourseSkills, teaching: list[TeachingSkill] | None = None) -> None:
         self.model = model
         self.skills = skills
@@ -151,13 +135,6 @@ class CourseAgentService:
         on_text: Callable[[str], None] | None = None, learner: dict[str, object] | None = None,
     ) -> dict[str, object]:
         chat = [{"role": "system", "content": self.TUTOR + _learner(learner)}, *(_chat_message(message) for message in messages)]
-        return _turn(self.model.step(chat, [{"type": "function", "function": tool} for tool in tools], _hiding_calls(on_text)), {str(tool["name"]) for tool in tools})
-
-    def author(
-        self, messages: list[dict[str, object]], tools: list[dict[str, object]], on_text: Callable[[str], None] | None = None,
-    ) -> dict[str, object]:
-        """备课的一步：工具在备课服务里执行，这里只加系统提示并调用模型。"""
-        chat = [{"role": "system", "content": self.AUTHOR}, *(_chat_message(message) for message in messages)]
         return _turn(self.model.step(chat, [{"type": "function", "function": tool} for tool in tools], _hiding_calls(on_text)), {str(tool["name"]) for tool in tools})
 
     def draft_comment(self, playground_id: str, version_id: str, source: str, learner: dict[str, object] | None = None) -> str:

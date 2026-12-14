@@ -1,7 +1,7 @@
 """一个路由跑所有 prompt：POST /api/v1/ai/step {prompt, course, input} → {turn}。
 
 prompt 是服务端的名字，客户端只选用哪一个；系统提示、课程知识与学习者画像都在服务端拼，客户端带不进来。
-带工具的 prompt（course.agent、pico.tutor、authoring.agent）是多步推理的一步，input 是 {messages, tools}，回答可以流式；
+带工具的 prompt（course.agent、pico.tutor）是多步推理的一步，input 是 {messages, tools}，回答可以流式；
 其余的一步写完，turn.value 是校验过的结果。
 """
 
@@ -40,8 +40,6 @@ class Prompt:
     #: 校验 input，交给 run；坏的 input 抛 ValueError。
     parse: Callable[[Course | None, object], object]
     run: Callable[[object, Course | None, object, Callable[[str], None] | None, Learner], Turn]
-    #: 多步推理时带不带学习者画像：备课的老师不是学习者，不带。
-    learner: bool = True
 
 
 def _answered(value: dict[str, object]) -> Turn:
@@ -75,11 +73,6 @@ PROMPTS: dict[str, Prompt] = {
         parse=lambda course, value: agent_request({**_course(course), **_fields(value)})[2:],
         run=lambda agent, course, parsed, on_text, learner: agent.step(  # type: ignore[attr-defined]
             course.playground_id, course.version_id, *parsed, on_text, learner=learner),  # type: ignore[union-attr, misc]
-    ),
-    "authoring.agent": Prompt(
-        "course_agent", course=False, tools=True, process=False, learner=False,
-        parse=lambda _course, value: tutor_request(value),
-        run=lambda agent, _course, parsed, on_text, _learner: agent.author(*parsed, on_text),  # type: ignore[attr-defined, misc]
     ),
     "coach.hint": Prompt(
         "course_hint", course=True, tools=False, process=True,
