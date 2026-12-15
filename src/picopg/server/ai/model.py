@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
-from typing import Protocol
+from typing import Literal, Protocol
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -14,6 +14,10 @@ from picopg.server.common.validation import is_int
 ANSWER_SECONDS = 120
 #: 一轮里 DSH 服务每秒写一个空行；这么久一点动静都没有就是它不在了。
 SILENCE_SECONDS = 30
+
+
+#: 开口前先推理多少。
+Thinking = Literal["off", "low", "high"]
 
 
 class Meter(Protocol):
@@ -42,7 +46,7 @@ def _gone() -> bool:
 
 
 class Model(Protocol):
-    def answer(self, messages: list[dict[str, object]], *, thinking: bool) -> str:
+    def answer(self, messages: list[dict[str, object]], *, thinking: Thinking) -> str:
         """一问一答；第一条消息是系统提示。"""
         ...
 
@@ -67,7 +71,7 @@ class DshModel:
         # 最近一次是哪个模型答的；离线评测的结果按它记。
         self.answered: str | None = None
 
-    def answer(self, messages: list[dict[str, object]], *, thinking: bool) -> str:
+    def answer(self, messages: list[dict[str, object]], *, thinking: Thinking) -> str:
         if _gone():
             raise ClientGone()
         self._charge()
@@ -88,7 +92,7 @@ class DshModel:
 
     def turn(self, task: dict[str, object]) -> Iterator[dict[str, object] | None]:
         # 想到一半就断开的一步没有用量：按字符估，不能因此不计费。
-        thinking, said = False, ""
+        asking, said = False, ""
         try:
             with self._post("/turn", task, SILENCE_SECONDS) as response:
                 for line in response:
@@ -99,17 +103,23 @@ class DshModel:
                     if kind == "step":
                         # 浏览器回了这一帧模型才开始想：不放行就不把它交出去。
                         self._charge()
-                        thinking, said = True, ""
+                        asking, said = True, ""
+                    elif kind == "retry":
+                        # 重试也是一次模型调用；断掉的那次说了多少照估。
+                        if said:
+                            self._spend(_estimate(task, said))
+                        self._charge()
+                        said = ""
                     elif kind == "text":
                         said += frame["text"]
                     elif kind == "said":
                         self._spend(frame["tokens"] or _estimate(task, said))
-                        thinking = False
+                        asking = False
                     yield frame
         except (OSError, ValueError, KeyError) as error:
             raise CourseAiError("model request failed") from error
         finally:
-            if thinking:
+            if asking:
                 self._spend(_estimate(task, said))
 
     def reply(self, key: str, reply: dict[str, object]) -> bool:

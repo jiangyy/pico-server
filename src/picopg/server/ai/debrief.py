@@ -51,7 +51,7 @@ class CourseDebriefService:
             ]
         problems: list[str] = []
         for round in range(2):
-            content = self.model.answer(chat, thinking=True)
+            content = self.model.answer(chat, thinking="high")
             debrief, problems = _debrief(content)
             # 讲得太快只请它改一次：第二次仍然一句写一大段，照样可以讲。
             advice = [] if problems else _pace(debrief["lectures"], str(request["source"]))

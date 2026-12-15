@@ -73,7 +73,7 @@ class CourseHintService:
         hint: dict[str, object] = {}
         problems: list[str] = []
         for _ in range(2):
-            content = self.model.answer(chat, thinking=True)
+            content = self.model.answer(chat, thinking="high")
             hint = _written(content)
             if concept is not None:
                 hint["concept"] = concept

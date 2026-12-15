@@ -47,7 +47,7 @@ class CourseFollowService:
         ]
         problems: list[str] = []
         for _ in range(2):
-            content = self.model.answer(chat, thinking=False)
+            content = self.model.answer(chat, thinking="off")
             note, problems = _note(content)
             if not problems:
                 return {**note, "version": VERSION}

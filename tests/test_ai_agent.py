@@ -40,6 +40,7 @@ class CourseAgentServiceTest(unittest.TestCase):
         task = CourseAgentService(RecordingModel(), self.skills).course("sudoku", "v1", asking())
         self.assertIn("本课的讲解要点", task["system"])
         self.assertIn("有帮助时才动界面", task["system"])
+        self.assertEqual(task["thinking"], "low", "talking about the student's code takes some thought first")
         self.assertEqual({key: task[key] for key in ("messages", "tools", "steps")}, {"messages": MESSAGES, "tools": TOOLS, "steps": 12})
 
     def test_teaching_skills_load_by_tools_and_what_the_student_said(self) -> None:

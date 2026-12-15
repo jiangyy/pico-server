@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Protocol
 
 from picopg.server.ai.course import CourseSkills
-from picopg.server.ai.model import CourseAiError, TurnModel
+from picopg.server.ai.model import CourseAiError, Thinking, TurnModel
 from picopg.server.common.validation import is_int
 
 
@@ -32,8 +32,6 @@ class TurnRequest:
 
 
 MAX_STEPS = 12
-#: 学生在等：先说话，不先推理。
-THINKING = False
 MAX_MESSAGES = 240
 MAX_CONTENT = 60_000
 MAX_TOOLS = 16
@@ -112,10 +110,10 @@ class CourseAgentService:
         self.teaching = load_teaching() if teaching is None else teaching
 
     def course(self, playground_id: str, version_id: str, request: TurnRequest, learner: dict[str, object] | None = None) -> dict[str, object]:
-        return _task(self.system(playground_id, version_id, request.messages, request.tools) + _learner(learner), request)
+        return _task(self.system(playground_id, version_id, request.messages, request.tools) + _learner(learner), request, "low")
 
     def tutor(self, request: TurnRequest, learner: dict[str, object] | None = None) -> dict[str, object]:
-        return _task(self.TUTOR + _learner(learner), request)
+        return _task(self.TUTOR + _learner(learner), request, "off")
 
     def system(
         self, playground_id: str, version_id: str,
@@ -140,7 +138,7 @@ class CourseAgentService:
             system += "\n\n本课的讲解要点（JSON）：\n" + json.dumps(course, ensure_ascii=False, separators=(",", ":"))
         numbered = "\n".join(f"{index}| {line}" for index, line in enumerate(source.splitlines()[:400], 1))
         chat = [{"role": "system", "content": system + _learner(learner)}, {"role": "user", "content": f"学生提交的代码：\n{numbered}"}]
-        return self.model.answer(chat, thinking=False).strip()
+        return self.model.answer(chat, thinking="low").strip()
 
     def _skill(self, playground_id: str, version_id: str) -> dict[str, object] | None:
         try:
@@ -151,8 +149,9 @@ class CourseAgentService:
         return {key: value for key, value in skill.items() if key not in ("actions", "course", "requiresSubmission")}
 
 
-def _task(system: str, request: TurnRequest) -> dict[str, object]:
-    return {"system": system, "messages": request.messages, "tools": request.tools, "steps": request.steps, "thinking": THINKING}
+def _task(system: str, request: TurnRequest, thinking: Thinking) -> dict[str, object]:
+    """讲学生的代码要先推理一点：不推理时快一倍，但常把哪一行写了什么、执行过什么说错。"""
+    return {"system": system, "messages": request.messages, "tools": request.tools, "steps": request.steps, "thinking": thinking}
 
 
 def _learner(learner: dict[str, object] | None) -> str:

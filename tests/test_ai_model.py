@@ -12,7 +12,7 @@ from picopg.server.ai.budget import AiBudget, AiLimited
 from picopg.server.ai.model import ClientGone, CourseAiError, DshModel, client_gone
 
 ASK = [{"role": "system", "content": "诊断"}, {"role": "user", "content": "x" * 300}]
-TASK = {"system": "助教", "messages": [{"role": "user", "content": "q"}], "tools": [], "steps": 12, "thinking": False}
+TASK = {"system": "助教", "messages": [{"role": "user", "content": "q"}], "tools": [], "steps": 12, "thinking": "off"}
 
 
 class FakeDsh:
@@ -81,21 +81,21 @@ class DshModelTest(unittest.TestCase):
     def test_an_answer_sends_the_system_prompt_apart_and_is_charged_once(self) -> None:
         budget = AiBudget(per_hour=1)
         model = DshModel(self.dsh.url, budget)
-        self.assertEqual((model.answer(ASK, thinking=True), model.answered), ("好", "m"))
-        self.assertEqual(self.dsh.asked, [("/answer", {"system": "诊断", "messages": ASK[1:], "thinking": True})])
+        self.assertEqual((model.answer(ASK, thinking="high"), model.answered), ("好", "m"))
+        self.assertEqual(self.dsh.asked, [("/answer", {"system": "诊断", "messages": ASK[1:], "thinking": "high"})])
         self.assertEqual(budget.tokens, 15)
         with self.assertRaises(AiLimited):
-            model.answer(ASK, thinking=True)
+            model.answer(ASK, thinking="high")
         self.assertEqual(len(self.dsh.asked), 1, "a refused call never reaches the model")
 
     def test_a_blank_answer_is_a_failure_but_still_paid_for(self) -> None:
         budget = AiBudget()
         self.dsh.answer = {"text": " ", "tokens": 0, "model": "m"}
         with self.assertRaises(CourseAiError):
-            DshModel(self.dsh.url, budget).answer(ASK, thinking=False)
+            DshModel(self.dsh.url, budget).answer(ASK, thinking="off")
         self.assertGreaterEqual(budget.tokens, 100, "without usage the characters are counted")
         with self.assertRaises(CourseAiError):
-            DshModel("http://127.0.0.1:9").answer(ASK, thinking=False)
+            DshModel("http://127.0.0.1:9").answer(ASK, thinking="off")
 
     def test_every_step_of_a_turn_is_admitted_before_the_browser_hears_of_it(self) -> None:
         budget = AiBudget(per_hour=2)
@@ -108,6 +108,16 @@ class DshModelTest(unittest.TestCase):
         self.assertEqual(seen, self.dsh.lines[:-1])
         self.assertEqual(budget.tokens, 30)
         self.assertTrue(self.dsh.left.wait(5), "the refused turn is hung up on")
+
+    def test_a_retried_request_counts_again_and_can_be_refused(self) -> None:
+        budget = AiBudget(per_hour=2)
+        retry = {"type": "retry", "step": 1}
+        self.dsh.lines = [step(1), {"type": "text", "text": "说" * 300}, retry, said(1)]
+        with closing(DshModel(self.dsh.url, budget).turn(TASK)) as frames:
+            self.assertEqual(list(frames), self.dsh.lines)
+        self.assertGreaterEqual(budget.tokens, 115, "the broken attempt is estimated, the answer is as reported")
+        with self.assertRaises(AiLimited), closing(DshModel(self.dsh.url, budget).turn(TASK)) as frames:
+            list(frames)
 
     def test_a_step_cut_short_is_estimated(self) -> None:
         budget = AiBudget()
@@ -124,7 +134,7 @@ class DshModelTest(unittest.TestCase):
             with self.assertRaises(ClientGone), closing(DshModel(self.dsh.url).turn(TASK)) as frames:
                 list(frames)
             with self.assertRaises(ClientGone):
-                DshModel(self.dsh.url).answer(ASK, thinking=False)
+                DshModel(self.dsh.url).answer(ASK, thinking="off")
         finally:
             client_gone.reset(token)
         self.assertTrue(self.dsh.left.wait(5))

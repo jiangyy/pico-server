@@ -40,7 +40,7 @@ class CourseDiagnoseService:
         ]
         problems: list[str] = []
         for _ in range(2):
-            content = self.model.answer(chat, thinking=True)
+            content = self.model.answer(chat, thinking="high")
             proposal, problems = _proposal(content, concepts)
             if not problems:
                 return {**proposal, "version": VERSION}
