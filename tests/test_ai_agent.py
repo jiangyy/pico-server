@@ -40,6 +40,7 @@ class CourseAgentServiceTest(unittest.TestCase):
         task = CourseAgentService(RecordingModel(), self.skills).course("sudoku", "v1", asking())
         self.assertIn("本课的讲解要点", task["system"])
         self.assertIn("有帮助时才动界面", task["system"])
+        self.assertIn("换了别的例子就一直讲那个例子", task["system"], "the code in the editor cannot silently replace the conversation topic")
         self.assertEqual(task["thinking"], "low", "talking about the student's code takes some thought first")
         self.assertEqual({key: task[key] for key in ("messages", "tools", "steps")}, {"messages": MESSAGES, "tools": TOOLS, "steps": 12})
 
