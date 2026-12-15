@@ -14,7 +14,7 @@ from picopg.server.auth.model import PrincipalSession
 from picopg.server.ai.course import OneSkill
 from picopg.server.ai.model import CourseAiError
 from picopg.server.ai.debrief import VERSION, CourseDebriefService, debrief_request
-from tests.step_route import STEP, answered, envelope
+from tests.ai_route import ANSWER, answered, envelope
 
 SKILL = {"course": "water-container", "rules": "同一个下标不能用两次。"}
 REVIEW = {
@@ -34,9 +34,9 @@ class RecordingModel:
         self.replies = iter(replies)
         self.calls = []
 
-    def step(self, messages, tools, on_text=None):
+    def answer(self, messages, *, thinking):
         self.calls.append([dict(message) for message in messages])
-        return {"content": next(self.replies)}
+        return next(self.replies)
 
 
 class CourseDebriefServiceTest(unittest.TestCase):
@@ -145,7 +145,7 @@ class DebriefRouteTest(unittest.TestCase):
             def call(token, value, method="POST"):
                 connection = http.client.HTTPConnection(*server.server_address)
                 try:
-                    connection.request(method, STEP, json.dumps(envelope("coach.debrief", value)).encode(), {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+                    connection.request(method, ANSWER, json.dumps(envelope("coach.debrief", value)).encode(), {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
                     response = connection.getresponse()
                     return answered(response.status, json.loads(response.read()))
                 finally:

@@ -2,22 +2,19 @@ from __future__ import annotations
 
 import http.client
 import json
-import os
 import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from picopg.replica.file_store import FileReplicaLogStore
 from picopg.server.ai.access import AiAccess
 from picopg.server.ai.course import SkillTable
 from picopg.server.ai.hint import CourseHintService, hint_request
-from picopg.server.ai.model import CourseAiError, FallbackModel
+from picopg.server.ai.model import CourseAiError
 from picopg.server.app import PicoPGHttpServer
 from picopg.server.auth.model import PrincipalSession
-from picopg.server.config import load_course_hint
-from tests.step_route import STEP, answered, envelope
+from tests.ai_route import ANSWER, answered, envelope
 
 SKILL = {
     "course": "hanoi",
@@ -40,9 +37,9 @@ class RecordingModel:
         self.replies = iter(replies)
         self.calls = []
 
-    def step(self, messages, tools, on_text=None):
+    def answer(self, messages, *, thinking):
         self.calls.append([dict(message) for message in messages])
-        return {"content": next(self.replies)}
+        return next(self.replies)
 
 
 class CourseHintServiceTest(unittest.TestCase):
@@ -128,19 +125,6 @@ class CourseHintServiceTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hint_request(bad)
 
-    def test_the_hint_model_can_differ_from_the_chat_model(self) -> None:
-        settings = {
-            "PICOPG_AI_BASE_URL": "https://one.example,https://two.example",
-            "PICOPG_AI_MODEL": "chat-one,chat-two",
-            "PICOPG_AI_HINT_MODEL": "reason-one,reason-two",
-        }
-        with mock.patch.dict(os.environ, settings, clear=False):
-            service = load_course_hint()
-        self.assertIsInstance(service.model, FallbackModel)
-        self.assertEqual([model.model for model in service.model.models], ["reason-one", "reason-two"])
-        with mock.patch.dict(os.environ, {**settings, "PICOPG_AI_HINT_MODEL": ""}, clear=False):
-            self.assertEqual([model.model for model in load_course_hint().model.models], ["chat-one", "chat-two"])
-
 
 class FakeHint:
     def hint(self, playground_id, version_id, evidence, focus, learner=None):
@@ -161,7 +145,7 @@ class HintRouteTest(unittest.TestCase):
     def post(self, server, token, body):
         connection = http.client.HTTPConnection(*server.server_address)
         try:
-            connection.request("POST", STEP, json.dumps(envelope("coach.hint", body)).encode(), {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+            connection.request("POST", ANSWER, json.dumps(envelope("coach.hint", body)).encode(), {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
             response = connection.getresponse()
             return answered(response.status, json.loads(response.read()))
         finally:

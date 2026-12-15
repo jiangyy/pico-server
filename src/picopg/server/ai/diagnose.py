@@ -14,7 +14,7 @@ from typing import Protocol
 
 from picopg.server.ai.course import CourseSkills, OneSkill
 from picopg.server.ai.prompts_loader import load_prompt
-from picopg.server.ai.model import CourseAiError, ToolModel
+from picopg.server.ai.model import CourseAiError, Model
 from picopg.server.common.validation import is_int
 
 VERSION = "diagnose-v2"
@@ -25,7 +25,7 @@ class CourseDiagnose(Protocol):
 
 
 class CourseDiagnoseService:
-    def __init__(self, model: ToolModel, skills: CourseSkills) -> None:
+    def __init__(self, model: Model, skills: CourseSkills) -> None:
         self.prompt = load_prompt(VERSION, "diagnose prompt")
         self.model = model
         self.skills = skills
@@ -40,9 +40,7 @@ class CourseDiagnoseService:
         ]
         problems: list[str] = []
         for _ in range(2):
-            content = self.model.step(chat, [], None).get("content")
-            if not isinstance(content, str):
-                raise CourseAiError("model returned no diagnosis")
+            content = self.model.answer(chat, thinking=True)
             proposal, problems = _proposal(content, concepts)
             if not problems:
                 return {**proposal, "version": VERSION}
@@ -137,18 +135,18 @@ def diagnose_request(value: object) -> tuple[str, str, dict[str, object]]:
 
 
 def main() -> None:
-    """离线评测用：python -m picopg.server.ai.diagnose <skill.json> < 请求 JSON，模型取 PICOPG_AI_* 环境变量。"""
+    """离线评测用：python -m picopg.server.ai.diagnose <skill.json> < 请求 JSON，经 PICOPG_AI_URL 的 DSH 服务。"""
     import sys
 
-    from picopg.server.config import diagnose_model
+    from picopg.server.config import load_ai_model
 
-    model = diagnose_model()
+    model = load_ai_model()
     if model is None:
-        raise SystemExit("没有配置模型：PICOPG_AI_BASE_URL / PICOPG_AI_MODEL / PICOPG_AI_API_KEY")
+        raise SystemExit("没有配置 PICOPG_AI_URL")
     skill = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     service = CourseDiagnoseService(model, OneSkill(skill))
     diagnosis = service.diagnose(str(skill.get("course")), "offline", json.load(sys.stdin))
-    print(json.dumps({**diagnosis, "model": getattr(model, "answered", None) or getattr(model, "model", None)}, ensure_ascii=False))
+    print(json.dumps({**diagnosis, "model": model.answered}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

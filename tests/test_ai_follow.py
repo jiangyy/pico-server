@@ -14,7 +14,7 @@ from picopg.server.ai.follow import VERSION, CourseFollowService, follow_request
 from picopg.server.ai.model import CourseAiError
 from picopg.server.app import PicoPGHttpServer
 from picopg.server.auth.model import PrincipalSession
-from tests.step_route import STEP, answered, envelope
+from tests.ai_route import ANSWER, answered, envelope
 
 SKILL = {"course": "hanoi", "teaches": "把搬盘子拆成更小的同类任务。", "concepts": ["recursion"], "rules": "只能顺时针搬。"}
 NOTE = {
@@ -31,9 +31,9 @@ class RecordingModel:
         self.replies = iter(replies)
         self.calls = []
 
-    def step(self, messages, tools, on_text=None):
+    def answer(self, messages, *, thinking):
         self.calls.append([dict(message) for message in messages])
-        return {"content": next(self.replies)}
+        return next(self.replies)
 
 
 class CourseFollowServiceTest(unittest.TestCase):
@@ -99,7 +99,7 @@ class FollowRouteTest(unittest.TestCase):
             def post(token, value):
                 connection = http.client.HTTPConnection(*server.server_address)
                 try:
-                    connection.request("POST", STEP, json.dumps(envelope("coach.follow", value)).encode(), {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+                    connection.request("POST", ANSWER, json.dumps(envelope("coach.follow", value)).encode(), {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
                     response = connection.getresponse()
                     return answered(response.status, json.loads(response.read()))
                 finally:

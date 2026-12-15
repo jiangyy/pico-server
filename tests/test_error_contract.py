@@ -58,7 +58,7 @@ class ErrorContractTest(unittest.TestCase):
 
     def test_malformed_bodies_are_bad_requests_on_every_route(self) -> None:
         cookie = self.session()
-        for path in ("/api/v1/ai/step", "/api/v1/client-log", "/api/v1/session"):
+        for path in ("/api/v1/ai/answer", "/api/v1/ai/turn", "/api/v1/ai/reply", "/api/v1/client-log", "/api/v1/session"):
             for body, content_type in ((b"{not json", "application/json"), (b"{}", "text/plain")):
                 status = self.call("POST", path, body, {"Content-Type": content_type, "Cookie": cookie})
                 assert status == 400, (path, content_type, status)

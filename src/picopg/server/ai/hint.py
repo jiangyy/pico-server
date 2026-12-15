@@ -11,7 +11,7 @@ import re
 from typing import Protocol
 
 from picopg.server.ai.course import CourseSkills, OneSkill
-from picopg.server.ai.model import CourseAiError, ToolModel
+from picopg.server.ai.model import CourseAiError, Model
 from picopg.server.ai.process import process_section
 from picopg.server.common.validation import is_int
 
@@ -49,7 +49,7 @@ class CourseHint(Protocol):
 
 
 class CourseHintService:
-    def __init__(self, model: ToolModel, skills: CourseSkills) -> None:
+    def __init__(self, model: Model, skills: CourseSkills) -> None:
         self.model = model
         self.skills = skills
 
@@ -73,9 +73,7 @@ class CourseHintService:
         hint: dict[str, object] = {}
         problems: list[str] = []
         for _ in range(2):
-            content = self.model.step(chat, [], None).get("content")
-            if not isinstance(content, str):
-                raise CourseAiError("model returned no hint")
+            content = self.model.answer(chat, thinking=True)
             hint = _written(content)
             if concept is not None:
                 hint["concept"] = concept
@@ -163,21 +161,20 @@ def hint_request(value: object) -> tuple[str, str, str, str | None]:
 
 
 def main() -> None:
-    """离线评测用：python -m picopg.server.ai.hint <skill.json> < { "evidence", "focus" }，模型取 PICOPG_AI_* 环境变量。"""
+    """离线评测用：python -m picopg.server.ai.hint <skill.json> < { "evidence", "focus" }，经 PICOPG_AI_URL 的 DSH 服务。"""
     import sys
     from pathlib import Path
 
-    from picopg.server.config import load_course_hint
+    from picopg.server.config import load_ai_model
 
-    loaded = load_course_hint()
-    if loaded is None:
-        raise SystemExit("没有配置模型：PICOPG_AI_BASE_URL / PICOPG_AI_MODEL / PICOPG_AI_API_KEY")
+    model = load_ai_model()
+    if model is None:
+        raise SystemExit("没有配置 PICOPG_AI_URL")
     skill = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-    service = CourseHintService(loaded.model, OneSkill(skill))  # type: ignore[attr-defined]
+    service = CourseHintService(model, OneSkill(skill))
     request = json.load(sys.stdin)
     hint = service.hint(str(skill.get("course")), "offline", request["evidence"], request.get("focus"))
-    model = loaded.model  # type: ignore[attr-defined]
-    print(json.dumps({**hint, "model": getattr(model, "answered", None) or getattr(model, "model", None)}, ensure_ascii=False))
+    print(json.dumps({**hint, "model": model.answered}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

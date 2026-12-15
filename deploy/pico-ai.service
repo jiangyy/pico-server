@@ -1,0 +1,22 @@
+[Unit]
+Description=Pico AI service (DSH)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/pico-ai
+EnvironmentFile=%h/.config/picopg/ai.env
+ExecStart=/usr/bin/node apps/ai/main.ts
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=default.target

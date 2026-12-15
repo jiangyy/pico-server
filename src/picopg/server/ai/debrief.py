@@ -13,7 +13,7 @@ from typing import Protocol
 
 from picopg.server.ai.course import CourseSkills, OneSkill
 from picopg.server.ai.prompts_loader import load_prompt
-from picopg.server.ai.model import CourseAiError, ToolModel
+from picopg.server.ai.model import CourseAiError, Model
 from picopg.server.ai.process import process_section
 
 VERSION = os.environ.get("PICOPG_DEBRIEF_PROMPT", "debrief-v4")
@@ -25,7 +25,7 @@ class CourseDebrief(Protocol):
 
 
 class CourseDebriefService:
-    def __init__(self, model: ToolModel, skills: CourseSkills) -> None:
+    def __init__(self, model: Model, skills: CourseSkills) -> None:
         self.prompt = load_prompt(VERSION, "PICOPG_DEBRIEF_PROMPT")
         self.model = model
         self.skills = skills
@@ -51,9 +51,7 @@ class CourseDebriefService:
             ]
         problems: list[str] = []
         for round in range(2):
-            content = self.model.step(chat, [], None).get("content")
-            if not isinstance(content, str):
-                raise CourseAiError("model returned no debrief")
+            content = self.model.answer(chat, thinking=True)
             debrief, problems = _debrief(content)
             # 讲得太快只请它改一次：第二次仍然一句写一大段，照样可以讲。
             advice = [] if problems else _pace(debrief["lectures"], str(request["source"]))
@@ -166,19 +164,18 @@ def debrief_request(value: object) -> tuple[str, str, dict[str, object]]:
 
 
 def main() -> None:
-    """离线评测用：python -m picopg.server.ai.debrief <skill.json> < { "source", "facts", "reference", "rejected" }，模型取 PICOPG_AI_* 环境变量。"""
+    """离线评测用：python -m picopg.server.ai.debrief <skill.json> < { "source", "facts", "reference", "rejected" }，经 PICOPG_AI_URL 的 DSH 服务。"""
     import sys
 
-    from picopg.server.config import load_course_hint
+    from picopg.server.config import load_ai_model
 
-    loaded = load_course_hint()
-    if loaded is None:
-        raise SystemExit("没有配置模型：PICOPG_AI_BASE_URL / PICOPG_AI_MODEL / PICOPG_AI_API_KEY")
+    model = load_ai_model()
+    if model is None:
+        raise SystemExit("没有配置 PICOPG_AI_URL")
     skill = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-    service = CourseDebriefService(loaded.model, OneSkill(skill))  # type: ignore[attr-defined]
+    service = CourseDebriefService(model, OneSkill(skill))  # type: ignore[attr-defined]
     debrief = service.debrief(str(skill.get("course")), "offline", json.load(sys.stdin))
-    model = loaded.model  # type: ignore[attr-defined]
-    print(json.dumps({**debrief, "model": getattr(model, "answered", None) or getattr(model, "model", None)}, ensure_ascii=False))
+    print(json.dumps({**debrief, "model": model.answered}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

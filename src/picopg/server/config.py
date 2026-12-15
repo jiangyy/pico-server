@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import secrets
+from dataclasses import dataclass
 from pathlib import Path
 
 from picopg.server.ai import (
@@ -19,8 +20,7 @@ from picopg.server.ai import (
     CourseDebrief,
     CourseDebriefService,
     CourseSkillRepository,
-    FallbackModel,
-    OpenAiCompatibleChatModel,
+    DshModel,
 )
 from picopg.server.ai.budget import AiBudget
 from picopg.server.auth.model import PrincipalAccount, PrincipalSession
@@ -186,83 +186,32 @@ def load_ai_budget() -> AiBudget:
     return AiBudget(positive("PICOPG_AI_HOURLY") or 120, positive("PICOPG_AI_DAILY_TOKENS"), background_per_hour=positive("PICOPG_AI_BACKGROUND_HOURLY", allow_zero=True))
 
 
-def _csv(name: str) -> list[str]:
-    """逗号分隔的环境变量；空值返回 []，空段（如没填的 key）保留原位置。"""
-    value = os.environ.get(name)
-    return [] if not value else [part.strip() for part in value.split(",")]
+def load_ai_model(budget: AiBudget | None = None) -> DshModel | None:
+    """PICOPG_AI_URL：DSH 服务的地址（learn-python 的 apps/ai）；用哪个模型、Key 是什么都配在那边。"""
+    url = os.environ.get("PICOPG_AI_URL")
+    return DshModel(url, budget) if url else None
 
 
-def _ai_models(effort: str | None = None, names: list[str] | None = None) -> list[OpenAiCompatibleChatModel] | None:
-    """PICOPG_AI_BASE_URL / _MODEL / _API_KEY 的逗号列表一一对应多个 provider，按顺序回退；names 换掉各 provider 的模型名。"""
-    base_urls = _csv("PICOPG_AI_BASE_URL")
-    models = names or _csv("PICOPG_AI_MODEL")
-    keys = _csv("PICOPG_AI_API_KEY")
-    if not base_urls and not models:
-        return None
-    if not base_urls or not models or len(base_urls) != len(models):
-        raise ValueError("PICOPG_AI_BASE_URL and PICOPG_AI_MODEL must name the same number of providers")
-    if keys and len(keys) != len(models):
-        raise ValueError("PICOPG_AI_API_KEY must name the same number of providers")
-    return [
-        OpenAiCompatibleChatModel(base_url, model, keys[index] if keys else None, effort)
-        for index, (base_url, model) in enumerate(zip(base_urls, models, strict=True))
-    ]
+@dataclass(frozen=True)
+class AiServices:
+    """没配置模型时都是 None，客户端用离线回答。"""
+
+    course_agent: CourseAgent | None = None
+    course_hint: CourseHint | None = None
+    course_diagnose: CourseDiagnose | None = None
+    course_follow: CourseFollow | None = None
+    course_debrief: CourseDebrief | None = None
 
 
-def _fallback(models: list[OpenAiCompatibleChatModel]) -> OpenAiCompatibleChatModel | FallbackModel:
-    return models[0] if len(models) == 1 else FallbackModel(models)
-
-
-def _service(models: list[OpenAiCompatibleChatModel] | None, budget: AiBudget | None, package_root: Path | None, service):
-    """一组 provider 包成一项课程服务：用量记进预算，按顺序回退，带上课程的规则。没配置模型时为 None。"""
-    if models is None:
-        return None
-    for model in models:
-        model.meter = budget
-    return service(_fallback(models), _course_skills(package_root))
-
-
-def load_course_agent(budget: AiBudget | None = None, package_root: Path | None = None) -> CourseAgent | None:
-    """与课程 AI 同一个模型；PICOPG_AI_EFFORT 可选（如 low），推理模型据此少想一点、答得更快。"""
-    return _service(_ai_models(os.environ.get("PICOPG_AI_EFFORT") or None), budget, package_root, CourseAgentService)
-
-
-def load_course_hint(budget: AiBudget | None = None, package_root: Path | None = None) -> CourseHint | None:
-    """同一组 provider；PICOPG_AI_HINT_MODEL 可选，按位置换成推理模型（如 deepseek-reasoner），提示要推理盘子在哪，不能说错。"""
-    return _service(_ai_models(names=_csv("PICOPG_AI_HINT_MODEL") or None), budget, package_root, CourseHintService)
-
-
-def _diagnose_models() -> list[OpenAiCompatibleChatModel] | None:
-    """PICOPG_AI_DIAGNOSE_MODEL 可选，按位置换模型名；没给时和提示同一组（PICOPG_AI_HINT_MODEL）：诊断要推理 bug 在哪。"""
-    return _ai_models(names=_csv("PICOPG_AI_DIAGNOSE_MODEL") or _csv("PICOPG_AI_HINT_MODEL") or None)
-
-
-def diagnose_model() -> OpenAiCompatibleChatModel | FallbackModel | None:
-    models = _diagnose_models()
-    return None if models is None else _fallback(models)
-
-
-def _follow_models() -> list[OpenAiCompatibleChatModel] | None:
-    """PICOPG_AI_FOLLOW_MODEL 可选，按位置换模型名；没给时用对话的那组：每次尝试都要调一次，要快而便宜。"""
-    return _ai_models(names=_csv("PICOPG_AI_FOLLOW_MODEL") or None)
-
-
-def follow_model() -> OpenAiCompatibleChatModel | FallbackModel | None:
-    models = _follow_models()
-    return None if models is None else _fallback(models)
-
-
-def load_course_follow(budget: AiBudget | None = None, package_root: Path | None = None) -> CourseFollow | None:
-    return _service(_follow_models(), budget, package_root, CourseFollowService)
-
-
-def load_course_debrief(budget: AiBudget | None = None, package_root: Path | None = None) -> CourseDebrief | None:
-    """和提示同一组模型：复盘要推理思路为什么对、写能跑通的代码。"""
-    return _service(_ai_models(names=_csv("PICOPG_AI_HINT_MODEL") or None), budget, package_root, CourseDebriefService)
-
-
-def load_course_diagnose(budget: AiBudget | None = None, package_root: Path | None = None) -> CourseDiagnose | None:
-    return _service(_diagnose_models(), budget, package_root, CourseDiagnoseService)
+def load_ai_services(budget: AiBudget, package_root: Path) -> AiServices:
+    model = load_ai_model(budget)
+    if model is None:
+        return AiServices()
+    skills = _course_skills(package_root)
+    return AiServices(
+        CourseAgentService(model, skills), CourseHintService(model, skills), CourseDiagnoseService(model, skills),
+        CourseFollowService(model, skills), CourseDebriefService(model, skills),
+    )
 
 
 def _course_skills(package_root: Path | None) -> CourseSkillRepository:

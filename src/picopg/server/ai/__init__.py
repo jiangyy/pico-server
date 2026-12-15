@@ -4,7 +4,7 @@ from picopg.server.ai.diagnose import CourseDiagnose, CourseDiagnoseService
 from picopg.server.ai.follow import CourseFollow, CourseFollowService
 from picopg.server.ai.debrief import CourseDebrief, CourseDebriefService
 from picopg.server.ai.hint import CourseHint, CourseHintService
-from picopg.server.ai.model import CourseAiError, FallbackModel, OpenAiCompatibleChatModel
+from picopg.server.ai.model import CourseAiError, DshModel
 
 __all__ = [
     "CourseAgent",
@@ -19,6 +19,5 @@ __all__ = [
     "CourseHint",
     "CourseHintService",
     "CourseSkillRepository",
-    "FallbackModel",
-    "OpenAiCompatibleChatModel",
+    "DshModel",
 ]

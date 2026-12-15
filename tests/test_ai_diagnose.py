@@ -15,7 +15,7 @@ from picopg.server.auth.model import PrincipalSession
 from picopg.server.ai.course import SkillTable
 from picopg.server.ai.diagnose import VERSION, CourseDiagnoseService, diagnose_request
 from picopg.server.ai.model import CourseAiError
-from tests.step_route import STEP, answered, envelope
+from tests.ai_route import ANSWER, answered, envelope
 
 SKILL = {"course": "hanoi", "actions": [], "concepts": ["recursion", "while"], "rules": "盘子只能顺时针搬到下一根柱子。"}
 REQUEST = {"evidence": "## 现在的代码\n  8|         if src != dst:", "reference": "def hanoi(n, src, dst): ...", "deleted": ["while src != dst:"], "rejected": []}
@@ -27,9 +27,9 @@ class RecordingModel:
         self.replies = iter(replies)
         self.calls = []
 
-    def step(self, messages, tools, on_text=None):
+    def answer(self, messages, *, thinking):
         self.calls.append([dict(message) for message in messages])
-        return {"content": next(self.replies)}
+        return next(self.replies)
 
 
 class CourseDiagnoseServiceTest(unittest.TestCase):
@@ -95,7 +95,7 @@ class DiagnoseRouteTest(unittest.TestCase):
             def post(token, value):
                 connection = http.client.HTTPConnection(*server.server_address)
                 try:
-                    connection.request("POST", STEP, json.dumps(envelope("coach.diagnose", value)).encode(), {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+                    connection.request("POST", ANSWER, json.dumps(envelope("coach.diagnose", value)).encode(), {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
                     response = connection.getresponse()
                     return answered(response.status, json.loads(response.read()))
                 finally:

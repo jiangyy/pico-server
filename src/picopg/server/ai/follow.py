@@ -15,7 +15,7 @@ from typing import Protocol
 
 from picopg.server.ai.course import CourseSkills, OneSkill
 from picopg.server.ai.prompts_loader import load_prompt
-from picopg.server.ai.model import CourseAiError, ToolModel
+from picopg.server.ai.model import CourseAiError, Model
 from picopg.server.ai.process import process_section
 from picopg.server.common.validation import is_int
 
@@ -29,7 +29,7 @@ class CourseFollow(Protocol):
 
 
 class CourseFollowService:
-    def __init__(self, model: ToolModel, skills: CourseSkills) -> None:
+    def __init__(self, model: Model, skills: CourseSkills) -> None:
         self.prompt = load_prompt(VERSION, "PICOPG_FOLLOW_PROMPT")
         self.model = model
         self.skills = skills
@@ -47,9 +47,7 @@ class CourseFollowService:
         ]
         problems: list[str] = []
         for _ in range(2):
-            content = self.model.step(chat, [], None).get("content")
-            if not isinstance(content, str):
-                raise CourseAiError("model returned no note")
+            content = self.model.answer(chat, thinking=False)
             note, problems = _note(content)
             if not problems:
                 return {**note, "version": VERSION}
@@ -147,17 +145,17 @@ def follow_request(value: object) -> tuple[str, str, dict[str, object]]:
 
 
 def main() -> None:
-    """离线评测用：python -m picopg.server.ai.follow <skill.json> < { "reference", "thread" }，模型取 PICOPG_AI_* 环境变量。"""
+    """离线评测用：python -m picopg.server.ai.follow <skill.json> < { "reference", "thread" }，经 PICOPG_AI_URL 的 DSH 服务。"""
     import sys
 
-    from picopg.server.config import follow_model
+    from picopg.server.config import load_ai_model
 
-    model = follow_model()
+    model = load_ai_model()
     if model is None:
-        raise SystemExit("没有配置模型：PICOPG_AI_BASE_URL / PICOPG_AI_MODEL / PICOPG_AI_API_KEY")
+        raise SystemExit("没有配置 PICOPG_AI_URL")
     skill = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     note = CourseFollowService(model, OneSkill(skill)).follow(str(skill.get("course")), "offline", json.load(sys.stdin))
-    print(json.dumps({**note, "model": getattr(model, "answered", None) or getattr(model, "model", None)}, ensure_ascii=False))
+    print(json.dumps({**note, "model": model.answered}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

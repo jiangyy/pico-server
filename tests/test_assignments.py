@@ -269,40 +269,58 @@ class AiSwitchTest(unittest.TestCase):
         import http.client
 
         from picopg.server.ai.access import AiAccess
-        from tests.test_ai_agent import MESSAGES, TOOLS, FakeAgent, post
+        from picopg.server.ai.agent import CourseAgentService
+        from picopg.server.ai.course import SkillTable
+        from picopg.server.ai.model import DshModel
+        from tests.test_ai_model import FakeDsh, said, step
+
+        dsh = FakeDsh()
+        self.addCleanup(dsh.close)
+        dsh.lines = [step(1), said(1)]
+
+        def post(token, course):
+            prompt = "pico.tutor" if course is None else "course.agent"
+            connection = http.client.HTTPConnection(*server.server_address)
+            connection.request(
+                "POST", "/api/v1/ai/turn",
+                json.dumps({"prompt": prompt, "course": course, "input": {"messages": [{"role": "user", "content": "在吗"}], "tools": [], "steps": 12}}).encode(),
+                {"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            )
+            response = connection.getresponse()
+            status, text = response.status, response.read().decode()
+            connection.close()
+            return status, text
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             sessions = [PrincipalSession.create(name, "device", f"{name}-token", {}, ["playgrounds"]) for name in ("t1", "s1")]
             server = PicoPGHttpServer(
                 ("127.0.0.1", 0), FileReplicaLogStore(root / "replica"), "op", root / "packages",
-                principal_sessions=sessions, course_agent=FakeAgent(), ai_access=AiAccess(["s1"]),
+                principal_sessions=sessions, course_agent=CourseAgentService(DshModel(dsh.url), SkillTable({})), ai_access=AiAccess(["s1"]),
             )
             server.class_rosters.replace("c1", ["t1"], ["s1"])
             server.assignments = AssignmentService(server, server.class_rosters.directory, lambda: RELEASES)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
-            connection = http.client.HTTPConnection(*server.server_address)
-            course = {"playgroundId": "hanoi", "versionId": "v1", "messages": MESSAGES, "tools": TOOLS}
+            course = {"playgroundId": "hanoi", "versionId": "v1"}
             other = {**course, "playgroundId": "maze"}
-            tutor = {"messages": MESSAGES[:1], "tools": []}
             try:
                 quiz = server.assignments.publish("t1", {"classId": "c1", "playgroundId": "hanoi", "title": "小测", "ai": False})
                 self.assertFalse(quiz.ai)
-                status, error = post(connection, "s1-token", course)
-                self.assertEqual((status, error["error"]["code"]), (403, "ai.closed_by_assignment"))
-                self.assertIn("小测", error["error"]["message"])
-                self.assertEqual(post(connection, "s1-token", other)[0], 200, "other courses keep their AI")
-                self.assertEqual(post(connection, "s1-token", tutor, "pico.tutor")[0], 403, "nor can the tutor answer during the quiz")
+                status, text = post("s1-token", course)
+                error = json.loads(text)["error"]
+                self.assertEqual((status, error["code"]), (403, "ai.closed_by_assignment"))
+                self.assertIn("小测", error["message"])
+                self.assertEqual(post("s1-token", other)[0], 200, "other courses keep their AI")
+                self.assertEqual(post("s1-token", None)[0], 403, "nor can the tutor answer during the quiz")
 
                 server.assignments.revise("t1", quiz.assignment_id, {"ai": True})
-                self.assertEqual(post(connection, "s1-token", course)[0], 200, "turning AI back on")
+                self.assertEqual(post("s1-token", course)[0], 200, "turning AI back on")
                 server.assignments.revise("t1", quiz.assignment_id, {"ai": False, "closesAt": _iso(datetime.now(timezone.utc))})
-                self.assertEqual(post(connection, "s1-token", course)[0], 200, "a closed assignment no longer holds AI back")
+                self.assertEqual(post("s1-token", course)[0], 200, "a closed assignment no longer holds AI back")
                 with self.assertRaises(AssignmentError):
                     server.assignments.revise("t1", quiz.assignment_id, {"ai": "no"})
             finally:
-                connection.close()
                 server.shutdown()
                 server.server_close()
                 thread.join()

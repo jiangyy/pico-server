@@ -1,8 +1,8 @@
-"""旧的按服务分的请求体，套上 /api/v1/ai/step 的信封；回答取出 turn.value。"""
+"""旧的按服务分的请求体，套上 /api/v1/ai/answer 的信封；回答取出 value。"""
 
 from __future__ import annotations
 
-STEP = "/api/v1/ai/step"
+ANSWER = "/api/v1/ai/answer"
 
 
 def envelope(prompt: str, value: dict[str, object]) -> dict[str, object]:
@@ -12,4 +12,4 @@ def envelope(prompt: str, value: dict[str, object]) -> dict[str, object]:
 
 
 def answered(status: int, body: dict[str, object]) -> tuple[int, object]:
-    return (status, body["turn"]["value"]) if status == 200 else (status, body)  # type: ignore[index]
+    return (status, body["value"]) if status == 200 else (status, body)  # type: ignore[index]

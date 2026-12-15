@@ -1,6 +1,6 @@
 # Single-instance deployment
 
-This directory is the production contract for the controlled classroom pilot. It serves the built student and teacher entries through nginx and runs one PicoPG process through the user systemd manager.
+This directory is the production contract for the controlled classroom pilot. It serves the built student and teacher entries through nginx and runs one PicoPG process, plus the AI process when it is on (see AI below), through the user systemd manager.
 
 ## Install
 
@@ -83,7 +83,9 @@ The submission repositories in `config/submissions.json` only need `git init`; t
 
 ### AI
 
-- `PICOPG_AI_BASE_URL`, `PICOPG_AI_MODEL`, `PICOPG_AI_API_KEY` set in `server.env`; `PICOPG_AI_PRINCIPALS` lists the pilot students **and the teacher** (comment drafts use the same gate).
+- The model runs in its own loopback process, `pico-ai` (Node 24, port 8002). Copy `package.json`, `package-lock.json`, `apps/ai/` and `apps/shared/dsh.ts` from the web repository to `~/pico-ai/`, run `npm ci --omit=dev --ignore-scripts` there, and install `deploy/pico-ai.service`. `~/.config/picopg/ai.env` (mode `0600`) holds `DEEPSEEK_API_KEY`, and optionally `DEEPSEEK_MODEL`, `DEEPSEEK_BASE_URL` and `PICO_AI_PORT`. Never expose the port through nginx: this server does the sign-in and the budget.
+- `PICOPG_AI_URL=http://127.0.0.1:8002` in `server.env` turns the AI on. `PICOPG_AI_PRINCIPALS` lists the pilot students **and the teacher** (comment drafts use the same gate).
+- Release order: `pico-ai`, then this server, then the site. Pages opened before the release lose the AI until they are refreshed.
 - `PICOPG_AI_HOURLY` (requests per principal, default 120) and `PICOPG_AI_DAILY_TOKENS` (whole server) set to what the pilot may spend.
 - Confirm the model provider's content filtering and where it stores prompts; students' code and questions are sent to it.
 - Rehearse with a real model, 10–20 times each: a question answered with `ask_student` and judged with `assess`; a practice handed in, failed, fixed and handed in again; "帮我整理一下知识点"; an AI comment draft in the teacher workbench. The AI must not read the learner profile out to the student.
