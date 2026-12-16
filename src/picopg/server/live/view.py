@@ -56,7 +56,7 @@ def for_seat(text: str, seat: Seat) -> str:
             devices = grant.pop("devices", {})
             override = devices.get(key) if isinstance(devices, dict) else None
             if isinstance(override, dict):
-                for field_name in ("id", "mode", "revision"):
+                for field_name in ("id", "mode", "revision", "hint"):
                     if field_name in override:
                         grant[field_name] = override[field_name]
     return json.dumps(grants, ensure_ascii=False, separators=(",", ":"))
@@ -134,6 +134,8 @@ class LessonViews:
             place = json.loads(view.parts.get("place", (0, "{}"))[1])
             if not isinstance(place, dict) or not isinstance(grants, dict) or not place.get("slide"):
                 raise LessonError("lesson not ready")
+            if view.parts.get("showcase", (0, "null"))[1] != "null":
+                grants = {}
             updated = report.update(body, view.version, grants, place["slide"])
             if updated and report.request and body.get("capture") == report.request and body.get("whole"):
                 report.captured = {**report.status, "seat": seat.value(), "seq": report.seq,
@@ -163,6 +165,8 @@ class LessonViews:
             view = self._views.get(run_id)
             if not view or view.version != version or "place" not in view.parts:
                 raise LessonError("teacher view changed")
+            if view.parts.get("showcase", (0, "null"))[1] != "null":
+                raise LessonError("showcase in progress")
             if any(report.request or report.captured for report in view.reports.values()):
                 raise LessonError("collection in progress")
             place = json.loads(view.parts["place"][1])

@@ -305,6 +305,26 @@ class SharedLessonTest(unittest.TestCase):
         self.assertEqual(self.write(run, first, 4, opened)[0], 409)
         self.assertEqual(self.stream(run, "s2").next()["view"]["parts"], paused)
 
+    def test_showcase_blocks_personal_reports_and_collection_until_ended(self) -> None:
+        from picopg.server.live.broker import Seat
+        from picopg.server.live.runs import LessonError
+        views = self.server.live.views
+        run = self.open()
+        seat = Seat("s1", "laptop")
+        token = self.claim(run)["presenter"]
+        grant = dict(id="g", mode="open", allowed=[])
+        self.write(run, token, 1, {"place": {"slide": "here"}, "exploration": {"x": grant},
+                                   "showcase": {"author": "s2", "view": {"place": {"slide": "there"}}}})
+        body = dict(connection=views.connect(run, seat), version=1, slide="here", seq=1, whole=True,
+                    states={"x": dict(id="g", phase="personal", allowed=[])})
+        with self.assertRaises(LessonError):
+            views.collect(run, ["s1"], seat, 1)
+        with self.assertRaises(LessonError):
+            views.report(run, seat, body)
+        views.report(run, seat, body | {"states": {}})
+        self.write(run, token, 2, {"showcase": None})
+        views.report(run, seat, body | {"seq": 2, "version": 2})
+
     def test_device_control_is_private_and_survives_takeover(self) -> None:
         from picopg.server.live.broker import Seat
         from picopg.server.live.runs import LessonError
@@ -312,7 +332,7 @@ class SharedLessonTest(unittest.TestCase):
         run = self.open()
         a, b = Seat("s1", "laptop"), Seat("s1", "phone")
         public = dict(id="base", revision="r1", mode="open", allowed=["move"])
-        private = dict(id="new", revision="r2", mode="paused")
+        private = dict(id="new", revision="r2", mode="paused", hint="Only laptop")
         grant = dict(public, devices={'["s1","laptop"]': private})
         first = self.claim(run)["presenter"]
         self.write(run, first, 1, {"place":{"slide":"here"}, "exploration":{"scope":grant}})
