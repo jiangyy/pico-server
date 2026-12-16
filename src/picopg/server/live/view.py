@@ -1,7 +1,8 @@
 """What a class is being shown right now: the latest value of each part, in memory.
 
-The server does not read the parts. The teacher's page writes them whole, so a duplicate changes nothing,
-and a seat that joins or comes back gets the latest values instead of the steps that led to them.
+The teacher's page writes parts whole, so a duplicate changes nothing, and a seat that joins or comes back
+gets the latest values instead of the steps that led to them. What an object shows is never read here; only
+three parts of the host are: "place", "exploration" (cut down to each seat's own grant) and "showcase".
 """
 
 from __future__ import annotations
