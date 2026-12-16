@@ -17,6 +17,13 @@ MAX_MESSAGE_BYTES = 64 * 1024
 MAX_QUEUED = 256
 
 
+class Shown:
+    """信箱里的一个记号：全班看到的样子变了，去取最新的。取之前变了几次都只有一个。"""
+
+
+SHOWN = Shown()
+
+
 @dataclass(frozen=True, slots=True)
 class Seat:
     """学生的一台设备：同一个学生两台设备各是一个座位，老师分别看到、分别发。"""
@@ -33,10 +40,20 @@ class Mailbox:
     run_id: str
     #: None 是老师的信箱：收全班的消息与在线变化。
     seat: Seat | None
-    events: queue.Queue[str | None] = field(default_factory=lambda: queue.Queue(MAX_QUEUED))
+    events: queue.Queue[str | Shown | None] = field(default_factory=lambda: queue.Queue(MAX_QUEUED))
     overflowed: threading.Event = field(default_factory=threading.Event)
+    _told: threading.Event = field(default_factory=threading.Event)
 
-    def offer(self, event: str | None) -> None:
+    def shown(self) -> None:
+        if not self._told.is_set():
+            self._told.set()
+            self.offer(SHOWN)
+
+    def taking(self) -> None:
+        """要去取了：在读之前放下记号，读的途中又变了就会再有一个。"""
+        self._told.clear()
+
+    def offer(self, event: str | Shown | None) -> None:
         try:
             self.events.put_nowait(event)
         except queue.Full:
@@ -67,7 +84,9 @@ class Broker:
                 box.offer(encode({"presence": {**present.value(), "online": True}}))
         with self._lock:
             self._boxes.append(box)
-        if seat is not None:
+        if seat is None:
+            self.shown(run_id)
+        else:
             self._to_teacher(run_id, {"presence": {**seat.value(), "online": True}})
         return box
 
@@ -81,6 +100,17 @@ class Broker:
             )
         if box.seat is not None and not still:
             self._to_teacher(box.run_id, {"presence": {**box.seat.value(), "online": False}})
+        if box.seat is None:
+            self.shown(box.run_id)
+
+    def teacher_online(self, run_id: str) -> bool:
+        return any(box.seat is None for box in self._of(run_id))
+
+    def shown(self, run_id: str) -> None:
+        """这节课给全班看的样子变了，或者老师来了、走了。"""
+        for box in self._of(run_id):
+            if box.seat is not None:
+                box.shown()
 
     def seats(self, run_id: str) -> tuple[Seat, ...]:
         with self._lock:

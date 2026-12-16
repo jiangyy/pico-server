@@ -171,8 +171,11 @@ class PicoPGHttpServer(ReplicaHttpServer):
             (principal.principal_id for principal in (*sessions, *accounts)),
         )
         self.assignments = AssignmentService(self, self.class_rosters.directory, self.playgrounds.catalog)
-        # 课堂的在线状态与消息只在内存里：实时上课要求 picopg 单进程运行。
-        self.live = LiveService(LessonRuns(self), Broker(), self.class_rosters.directory, self.playgrounds.catalog)
+        # 课堂的在线状态、消息与此刻给全班看的样子只在内存里：实时上课要求 picopg 单进程运行。
+        self.live = LiveService(
+            LessonRuns(self), Broker(), self.class_rosters.directory, self.playgrounds.catalog,
+            FilePackageStore(package_root.parent / "lessons"),
+        )
         worker_bindings = dict(self.bindings)
         request_logs = tuple(
             sorted(

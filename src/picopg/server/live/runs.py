@@ -23,20 +23,36 @@ class LessonError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class LessonRef:
+    """老师在讲台上讲的一节 Lesson，和这个班从头到尾用的那一版。"""
+
+    lesson_id: str
+    title: str
+    version_id: str
+
+    def value(self) -> dict[str, str]:
+        return {"lessonId": self.lesson_id, "title": self.title, "versionId": self.version_id}
+
+
+@dataclass(frozen=True, slots=True)
 class LessonRun:
+    """一个班上的一节课：讲一份 Lesson，或者带着全班做一个 Playground。"""
+
     run_id: str
     class_id: str
     teacher: str
-    playground_id: str
+    playground_id: str | None
     version_id: str | None
     started_at: str
     ended_at: str | None = None
+    lesson: LessonRef | None = None
 
     def value(self) -> dict[str, object]:
         return {
             "runId": self.run_id, "classId": self.class_id, "teacher": self.teacher,
-            "playgroundId": self.playground_id,
+            **({} if self.playground_id is None else {"playgroundId": self.playground_id}),
             **({} if self.version_id is None else {"versionId": self.version_id}),
+            **({} if self.lesson is None else {"lesson": self.lesson.value()}),
             "startedAt": self.started_at, "endedAt": self.ended_at,
         }
 
@@ -60,23 +76,23 @@ class LessonRuns:
         self._by_class: dict[str, dict[str, LessonRun]] = {}
 
     def start(self, class_id: str, teacher: str, playground_id: str, version_id: str) -> LessonRun:
+        require_non_blank_text(version_id, "versionId", error_type=LessonError)
+        return self._start(class_id, teacher, {"playgroundId": playground_id, "versionId": version_id})
+
+    def start_lesson(self, class_id: str, teacher: str, lesson: LessonRef) -> LessonRun:
+        return self._start(class_id, teacher, {"lesson": lesson.value()})
+
+    def _start(self, class_id: str, teacher: str, taught: Mapping[str, object]) -> LessonRun:
         """一个班同一时间只上一节课：还开着的那节先结束。"""
         with self._lock:
             self._catch_up_class(class_id)
             for run in tuple(self._by_class.get(class_id, {}).values()):
                 if run.ended_at is None:
                     self._write(class_id, {"type": ENDED, "runId": run.run_id, "endedAt": self._clock()})
-            run = LessonRun(
-                f"l-{secrets.token_hex(6)}", class_id, teacher, playground_id,
-                require_non_blank_text(version_id, "versionId", error_type=LessonError),
-                self._clock(),
-            )
-            self._write(class_id, {
-                "type": STARTED, "runId": run.run_id, "teacher": teacher,
-                "playgroundId": playground_id, "versionId": run.version_id, "startedAt": run.started_at,
-            })
+            run_id = f"l-{secrets.token_hex(6)}"
+            self._write(class_id, {"type": STARTED, "runId": run_id, "teacher": teacher, **taught, "startedAt": self._clock()})
             self._catch_up_class(class_id)
-            return run
+            return self._by_class[class_id][run_id]
 
     def end(self, run: LessonRun) -> LessonRun:
         with self._lock:
@@ -123,12 +139,14 @@ class LessonRuns:
             run_id = require_non_blank_text(data.get("runId"), "runId", error_type=LessonError)
             if data.get("type") == STARTED:
                 raw_version = data.get("versionId")
+                lesson = None if data.get("lesson") is None else _lesson(data["lesson"])
                 runs[run_id] = LessonRun(
                     run_id, class_id,
                     require_non_blank_text(data.get("teacher"), "teacher", error_type=LessonError),
-                    require_non_blank_text(data.get("playgroundId"), "playgroundId", error_type=LessonError),
+                    None if lesson is not None else require_non_blank_text(data.get("playgroundId"), "playgroundId", error_type=LessonError),
                     None if raw_version is None else require_non_blank_text(raw_version, "versionId", error_type=LessonError),
                     require_non_blank_text(data.get("startedAt"), "startedAt", error_type=LessonError),
+                    lesson=lesson,
                 )
             elif data.get("type") == ENDED and run_id in runs:
                 runs[run_id] = replace(runs[run_id], ended_at=require_non_blank_text(
@@ -145,3 +163,12 @@ class LessonRuns:
         result = self._server.append_and_broadcast(log_id, parent, (record,))
         if getattr(result, "kind", None) != "accepted":
             raise RuntimeError(f"{log_id} changed during a locked append")
+
+
+def _lesson(value: object) -> LessonRef:
+    if not isinstance(value, Mapping):
+        raise LessonError("lesson must be an object")
+    return LessonRef(*(
+        require_non_blank_text(value.get(key), f"lesson.{key}", error_type=LessonError)
+        for key in ("lessonId", "title", "versionId")
+    ))

@@ -182,5 +182,132 @@ class LiveLessonTest(unittest.TestCase):
                 server.server_close()
 
 
+DESIGN = {"schemaVersion": 3, "id": "hanoi-eight", "title": "汉诺塔", "slides": [{"id": "tool", "title": "塔", "objects": [], "beats": []}]}
+
+
+class SharedLessonTest(unittest.TestCase):
+    """全班看同一份 Lesson：同一版、只有老师能写、晚来和重连的拿到此刻的样子。"""
+
+    def setUp(self) -> None:
+        self.heartbeat = live_http.HEARTBEAT_SECONDS
+        live_http.HEARTBEAT_SECONDS = 0.1
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        sessions = tuple(PrincipalSession.create(name, device, name, {}, ()) for name, device in (
+            ("t1", "web"), ("t2", "web"), ("s1", "laptop"), ("s2", "phone"), ("s3", "pad"),
+        ))
+        self.server = PicoPGHttpServer(("127.0.0.1", 0), FileReplicaLogStore(root / "replica"), "op", root / "packages", principal_sessions=sessions)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        host, port = self.server.server_address
+        self.base = f"http://{host}:{port}"
+        self.streams: list[_Stream] = []
+        self.server.class_rosters.replace("c1", ["t1"], ["s1", "s2"])
+        self.server.class_rosters.replace("c2", ["t2"], ["s3"])
+
+    def tearDown(self) -> None:
+        live_http.HEARTBEAT_SECONDS = self.heartbeat
+        for stream in self.streams:
+            stream.close()
+        self.server.shutdown()
+        self.server.server_close()
+
+    def call(self, path: str, token: str, method: str = "GET", value: object | None = None):
+        return _call(self.base, path, token, method, value)
+
+    def open(self) -> str:
+        status, body = self.call("/api/v1/teacher/lessons", "t1", "POST", {"classId": "c1", "design": DESIGN})
+        self.assertEqual(status, 201, body)
+        return body["lesson"]["runId"]
+
+    def stream(self, run: str, token: str) -> _Stream:
+        stream = _Stream(self.base, f"/api/v1/live/{run}/events", token)
+        self.streams.append(stream)
+        return stream
+
+    def claim(self, run: str) -> dict:
+        status, body = self.call(f"/api/v1/live/{run}/present", "t1", "POST", {})
+        self.assertEqual(status, 200, body)
+        return body
+
+    def write(self, run: str, presenter: str, seq: int, parts: dict, token: str = "t1"):
+        return self.call(f"/api/v1/live/{run}/view", token, "POST", {"presenter": presenter, "seq": seq, "parts": parts})
+
+    def test_every_device_reads_the_version_the_class_started_with(self) -> None:
+        run = self.open()
+        [found] = self.call("/api/v1/live", "s1")[1]["lessons"]
+        self.assertEqual((found["runId"], found["lesson"]["lessonId"], found["lesson"]["title"]), (run, "hanoi-eight", "汉诺塔"))
+        self.assertTrue(found["lesson"]["versionId"].startswith("sha256:"))
+        self.assertNotIn("playgroundId", found)
+        for token in ("t1", "s1", "s2"):
+            self.assertEqual(self.call(f"/api/v1/live/{run}/design", token), (200, DESIGN))
+        self.assertEqual(self.call(f"/api/v1/live/{run}/design", "s3")[0], 404, "another class does not see it")
+        self.assertEqual(self.call(f"/api/v1/live/{run}/design", "t2")[0], 404)
+
+    def test_notes_and_malformed_designs_are_refused(self) -> None:
+        for design in (
+            {**DESIGN, "slides": [{**DESIGN["slides"][0], "notes": "别告诉学生"}]},
+            {**DESIGN, "slides": []}, {**DESIGN, "id": "../x"}, {**DESIGN, "title": " "}, [],
+        ):
+            self.assertEqual(self.call("/api/v1/teacher/lessons", "t1", "POST", {"classId": "c1", "design": design})[0], 400, design)
+        self.assertEqual(self.call("/api/v1/teacher/lessons", "t2", "POST", {"classId": "c1", "design": DESIGN})[0], 404)
+        self.assertEqual(self.call("/api/v1/teacher/lessons", "s1", "POST", {"classId": "c1", "design": DESIGN})[0], 404)
+        self.assertEqual(self.call("/api/v1/live", "s1")[1], {"lessons": []})
+
+    def test_seats_follow_the_latest_parts_whenever_they_come(self) -> None:
+        run = self.open()
+        early = self.stream(run, "s1")
+        self.assertEqual(early.next(), {"view": {"whole": True, "teacher": False, "parts": {}}})
+        teacher = self.stream(run, "t1")
+        self.assertTrue(early.next()["view"]["teacher"])
+        presenter = self.claim(run)["presenter"]
+        self.assertEqual(self.write(run, presenter, 1, {"place": 1, "tower": [3, 2, 1]})[0], 200)
+        self.assertEqual(early.next()["view"]["parts"], {"place": 1, "tower": [3, 2, 1]})
+        self.assertEqual(self.write(run, presenter, 2, {"place": 2})[0], 200)
+        self.assertEqual(early.next()["view"], {"whole": False, "teacher": True, "parts": {"place": 2}})
+        self.assertEqual(self.write(run, presenter, 2, {"place": 1})[0], 200, "a late copy is accepted and ignored")
+        self.assertEqual(self.write(run, presenter, 3, {"place": 2})[0], 200, "the same value is not news")
+        self.assertEqual(self.write(run, presenter, 4, {"place": 3, "tower": None})[0], 200)
+        self.assertEqual(early.next()["view"]["parts"], {"place": 3, "tower": None}, "a part that is gone is said to be gone")
+        late = self.stream(run, "s2")
+        self.assertEqual(late.next()["view"], {"whole": True, "teacher": True, "parts": {"place": 3}})
+        teacher.close()
+        self.assertEqual(early.next()["view"], {"whole": False, "teacher": False, "parts": {}})
+
+    def test_only_the_teacher_presents_and_only_from_the_latest_page(self) -> None:
+        run = self.open()
+        self.assertEqual(self.write(run, "anyone", 1, {"place": 1})[1]["error"]["code"], "lesson.unclaimed")
+        first = self.claim(run)["presenter"]
+        self.write(run, first, 5, {"place": 1})
+        for token, status in (("s1", 403), ("s3", 404), ("t2", 404)):
+            self.assertEqual(self.call(f"/api/v1/live/{run}/present", token, "POST", {})[0], status)
+            self.assertEqual(self.write(run, first, 6, {"place": 9}, token=token)[0], status, "even with the presenter's token")
+            self.assertIn(self.call(f"/api/v1/teacher/lessons/{run}/end", token, "POST", {})[0], (403, 404))
+        self.assertEqual(self.call(f"/api/v1/live/{run}/messages", "s1", "POST", {"message": {"kind": "go"}})[0], 403)
+        again = self.claim(run)
+        self.assertEqual(again["parts"], {"place": 1}, "a page that takes over starts from what the class sees")
+        status, body = self.write(run, first, 7, {"place": 9})
+        self.assertEqual((status, body["error"]["code"]), (409, "lesson.superseded"))
+        self.assertEqual(self.write(run, again["presenter"], 1, {"place": 2})[0], 200)
+
+    def test_ending_or_replacing_a_lesson_closes_every_stream(self) -> None:
+        run = self.open()
+        seat = self.stream(run, "s1")
+        seat.next()
+        second = self.open()
+        self.assertEqual(seat.next(), {"ended": True})
+        self.assertIsNone(seat.next())
+        seat = self.stream(second, "s1")
+        seat.next()
+        self.assertEqual(self.call(f"/api/v1/teacher/lessons/{second}/end", "t1", "POST", {})[0], 200)
+        self.assertEqual(seat.next(), {"ended": True})
+        self.assertEqual(self.call(f"/api/v1/live/{second}/design", "s1")[0], 404)
+
+    def test_the_log_remembers_the_lesson_across_a_restart(self) -> None:
+        run = self.open()
+        again = type(self.server.live.runs)(self.server)
+        self.assertEqual(again.get(run).value(), self.server.live.runs.get(run).value())
+
+
 if __name__ == "__main__":
     unittest.main()
