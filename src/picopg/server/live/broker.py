@@ -112,6 +112,11 @@ class Broker:
             if box.seat is not None:
                 box.shown()
 
+    def hands_changed(self, run_id: str) -> None:
+        for box in self._of(run_id):
+            if box.seat is None:
+                box.shown()
+
     def seats(self, run_id: str) -> tuple[Seat, ...]:
         with self._lock:
             found = {box.seat for box in self._boxes if box.run_id == run_id and box.seat is not None}

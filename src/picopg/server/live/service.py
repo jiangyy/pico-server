@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path
 
 from picopg.server.classroom.roster import TeachingDirectory
 from picopg.server.common.validation import require_non_blank_text
 from picopg.server.live.broker import Broker
+from picopg.server.live.evidence import Collections
 from picopg.server.live.runs import LessonError, LessonRef, LessonRun, LessonRuns
 from picopg.server.live.view import LessonViews
 from picopg.server.playgrounds.packages import FilePackageStore, PackageError, validate_playground_id, version_id
@@ -30,6 +32,7 @@ class LiveService:
         directory: Callable[[], TeachingDirectory],
         releases: Callable[[], Iterable[PlaygroundRelease]],
         designs: FilePackageStore | None = None,
+        work: Path | None = None,
     ) -> None:
         self.runs = runs
         self.broker = broker
@@ -38,6 +41,7 @@ class LiveService:
         #: 上过的每一版 Lesson，按内容存：一节课从头到尾、每台设备都读同一份。
         self._designs = designs
         self.views = LessonViews()
+        self.work = Collections(work) if work else None
 
     def start(self, teacher: str, body: object) -> LessonRun:
         if isinstance(body, Mapping) and "design" in body:
@@ -117,6 +121,19 @@ class LiveService:
         ended = self.runs.end(run)
         self._closed(run_id)
         return ended
+
+    def history(self, teacher: str) -> list[dict]:
+        classes = self._taught(teacher)
+        if not self.work:
+            return []
+        return [run.value() for run in sorted(self.runs.all(), key=lambda item: item.started_at, reverse=True)
+                if run.lesson and run.class_id in classes and self.work.has_work(run)]
+
+    def archived(self, teacher: str, run_id: str) -> LessonRun:
+        run = self.runs.get(run_id)
+        if not run or not run.lesson or run.class_id not in self._taught(teacher):
+            raise LessonNotFound("lesson not found")
+        return run
 
     def teaching(self, teacher: str, run_id: str) -> LessonRun:
         run = self.runs.get(run_id)

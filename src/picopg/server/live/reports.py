@@ -19,6 +19,10 @@ class Report:
     status: dict = field(default_factory=dict)
     scopes: dict = field(default_factory=dict)
     received: float = 0
+    hand: str | None = None
+    last_hand: str | None = None
+    request: str | None = None
+    captured: dict | None = None
 
     def connect(self) -> str:
         self.connection = secrets.token_hex(16)
@@ -74,6 +78,12 @@ class Report:
         if changes and len(json.dumps(next_scopes, ensure_ascii=False, allow_nan=False).encode()) > LIMIT:
             status["limited"] = True
             next_scopes.clear()
+        hand = body.get("raise")
+        if hand is not None:
+            if not isinstance(hand, str) or not 1 <= len(hand) <= 64:
+                raise LessonError("invalid hand")
+            if hand != self.last_hand:
+                self.hand = self.last_hand = hand
         self.status, self.scopes = status, next_scopes
         self.received = time.time()
         self.seq = seq
@@ -87,7 +97,7 @@ def observations(reports: dict[Seat, Report], online: tuple[Seat, ...], offset: 
         report = reports.get(seat)
         row = {**seat.value(), "online": seat in online}
         if report and report.status:
-            row.update(report.status, received=report.received, connected=bool(report.connection and report.seq))
+            row.update(report.status, hand=report.hand, received=report.received, connected=bool(report.connection and report.seq))
         if report and offset <= index < offset + 4:
             report.requested_until = time.monotonic() + 6
             row["scopes"] = report.scopes

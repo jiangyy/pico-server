@@ -13,6 +13,7 @@ from picopg.server.live.broker import MessageTooLarge, Seat, Shown
 from picopg.server.live.runs import LessonError, LessonRun
 from picopg.server.live.service import LessonNotFound, LiveService, NotTheTeacher
 from picopg.server.live.view import NotPresenting, Unclaimed, ViewTooLarge
+from picopg.server.playgrounds.packages import PackageError
 from picopg.server.replication import logger
 
 if TYPE_CHECKING:
@@ -42,6 +43,8 @@ def dispatch_live(handler: PicoRequestHandler, path: str) -> bool:
             _teacher(handler, service, identity.principal_id, parts[5:])
         else:
             _live(handler, service, identity, parts[4:])
+    except PackageError:
+        handler.error(404, "lesson.missing", "work unavailable")
     except LessonNotFound as error:
         handler.error(404, "lesson.not_found", str(error))
     except MessageTooLarge as error:
@@ -65,8 +68,48 @@ def _teacher(handler: PicoRequestHandler, service: LiveService, teacher: str, re
             {**run.value(), "seats": [seat.value() for seat in service.broker.seats(run.run_id)]}
             for run in service.of_teacher(teacher)
         ]}, (("Cache-Control", "no-store"),))
+    elif rest == ["work"] and handler.command == "GET":
+        handler.send_json(200, {"lessons": service.history(teacher)}, (("Cache-Control", "no-store"),))
     elif rest == [] and handler.command == "POST":
         handler.send_json(201, {"lesson": service.start(teacher, handler.read_json()).value()})
+    elif len(rest) == 2 and rest[1] in ("work", "collect", "resolve") and handler.command == "POST":
+        body = handler.read_json()
+        if not isinstance(body, dict) or service.work is None:
+            raise LessonError("invalid work request")
+        run_id = unquote(rest[0])
+        target = None
+        if "seat" in body:
+            seat = body["seat"]
+            if not isinstance(seat, dict):
+                raise LessonError("expected seat")
+            target = Seat(require_non_blank_text(seat.get("principalId"), "principalId", error_type=LessonError),
+                          require_non_blank_text(seat.get("replicaId"), "replicaId", error_type=LessonError))
+        if rest[1] == "work":
+            run = service.archived(teacher, run_id)
+            if body == {"design": True}:
+                _send_text(handler, service.design(run))
+                return
+            if not body:
+                result = {"batches": service.work.list(run)}
+            elif isinstance(body.get("id"), str) and type(body.get("index")) is int:
+                result = service.work.read(run, body["id"], body["index"])
+            else:
+                raise LessonError("invalid work reference")
+        elif rest[1] == "resolve":
+            run = service.presenting(teacher, run_id)
+            if not target or not isinstance(body.get("hand"), str):
+                raise LessonError("missing hand")
+            service.views.resolve(run_id, target, body["hand"])
+            service.broker.hands_changed(run_id)
+            result = {}
+        else:
+            run = service.presenting(teacher, run_id)
+            if type(body.get("version")) is not int or (target is None and body.get("all") is not True):
+                raise LessonError("specify a seat or the whole class")
+            captured = service.views.collect(run_id, service.roster(run), target, body["version"])
+            service.teaching(teacher, run_id)
+            result = service.work.save(run, teacher, captured)
+        handler.send_json(200, result, (("Cache-Control", "no-store"),))
     elif len(rest) == 2 and rest[1] == "end" and handler.command == "POST":
         handler.send_json(200, {"lesson": service.end(teacher, unquote(rest[0])).value()})
     else:
@@ -96,6 +139,8 @@ def _live(handler: PicoRequestHandler, service: LiveService, identity: Authentic
             raise LessonError("expected object")
         if seat is not None:
             result = service.views.report(run.run_id, seat, body)
+            if body.get("raise"):
+                service.broker.hands_changed(run.run_id)
         else:
             offset = body.get("offset", 0)
             if type(offset) is not int or offset < 0:
@@ -181,6 +226,8 @@ def _stream(handler: PicoRequestHandler, service: LiveService, run: LessonRun, s
     #: 这一路已经送到第几版：一连上从 0 起，送的就是整份。
     sent = 0
     connection = None
+    if run.lesson is not None and seat is None and service.views.hands(run.run_id):
+        box.shown()
     if run.lesson is not None and seat is not None:
         if handler.headers.get("X-Pico-Participation") == "1":
             connection = service.views.connect(run.run_id, seat)
@@ -207,6 +254,11 @@ def _stream(handler: PicoRequestHandler, service: LiveService, run: LessonRun, s
             if isinstance(event, Shown):
                 box.taking()
                 if run.lesson is None:
+                    continue
+                if seat is None:
+                    event = json.dumps({"hands": service.views.hands(run.run_id)})
+                    handler.wfile.write(b"data: " + event.encode() + b"\n\n")
+                    handler.wfile.flush()
                     continue
                 online = json.dumps(service.broker.teacher_online(run.run_id))
                 whole = json.dumps(sent == 0)

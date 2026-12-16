@@ -65,6 +65,7 @@ def for_seat(text: str, seat: Seat) -> str:
 class LessonViews:
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._changed = threading.Condition(self._lock)
         self._views: dict[str, _View] = {}
 
     def claim(self, run_id: str) -> str:
@@ -93,6 +94,7 @@ class LessonViews:
             if not changed:
                 return False
             view.version += 1
+            self._changed.notify_all()
             view.parts.update({key: (view.version, text) for key, text in changed.items()})
             return True
 
@@ -132,9 +134,82 @@ class LessonViews:
             place = json.loads(view.parts.get("place", (0, "{}"))[1])
             if not isinstance(place, dict) or not isinstance(grants, dict) or not place.get("slide"):
                 raise LessonError("lesson not ready")
-            report.update(body, view.version, grants, place["slide"])
-            return {"seq": report.seq, "detail": time.monotonic() <= report.requested_until,
+            updated = report.update(body, view.version, grants, place["slide"])
+            if updated and report.request and body.get("capture") == report.request and body.get("whole"):
+                report.captured = {**report.status, "seat": seat.value(), "seq": report.seq,
+                                   "received": report.received, "scopes": report.scopes}
+                report.request = None
+                self._changed.notify_all()
+            return {"seq": report.seq, "hand": report.hand, "capture": report.request,
+                    "resolved": report.last_hand if report.hand is None else None,
+                    "detail": time.monotonic() <= report.requested_until,
                     "limited": report.status.get("limited", False)}
+
+    def hands(self, run_id: str) -> int:
+        with self._lock:
+            view = self._views.get(run_id)
+            return sum(report.hand is not None for report in view.reports.values()) if view else 0
+
+    def resolve(self, run_id: str, seat: Seat, hand: str) -> None:
+        with self._lock:
+            view = self._views.get(run_id)
+            report = view.reports.get(seat) if view else None
+            if report and report.hand == hand:
+                report.hand = None
+
+    def collect(self, run_id: str, roster: list[str], target: Seat | None, version: int) -> dict:
+        """Pin the first complete post-request reply per device, including seats outside the grid."""
+        with self._changed:
+            view = self._views.get(run_id)
+            if not view or view.version != version or "place" not in view.parts:
+                raise LessonError("teacher view changed")
+            if any(report.request or report.captured for report in view.reports.values()):
+                raise LessonError("collection in progress")
+            place = json.loads(view.parts["place"][1])
+            if not isinstance(place, dict) or not isinstance(place.get("slide"), str):
+                raise LessonError("missing slide")
+            slide = place["slide"]
+            teacher = {key: value for key, (_, value) in view.parts.items()
+                       if key in ("place", "gaps") or key.startswith(slide + "/")}
+            selected = {seat: report for seat, report in view.reports.items()
+                        if seat.principal_id in roster and (target is None or seat == target)}
+            if target and target not in selected:
+                raise LessonError("unknown seat")
+            missing = [{"principalId": name, "reason": "absent"} for name in roster
+                       if not target and not any(seat.principal_id == name for seat in selected)]
+            pending = []
+            for seat, report in selected.items():
+                if not report.connection:
+                    missing.append({**seat.value(), "reason": "offline"})
+                    continue
+                report.request = secrets.token_hex(12)
+                report.captured = None
+                report.requested_until = time.monotonic() + 9
+                pending.append((seat, report))
+            try:
+                self._changed.wait_for(lambda: all(not report.request for _, report in pending)
+                                       or self._views.get(run_id) is not view or view.version != version, timeout=8)
+                if self._views.get(run_id) is not view or view.version != version:
+                    raise LessonError("teacher view changed")
+                results = []
+                for seat, report in pending:
+                    item = report.captured
+                    if not item:
+                        reason = "timeout"
+                    elif item["limited"]:
+                        reason = "limited"
+                    elif not item["scopes"] or any(state["phase"] != "watch" and key not in item["scopes"]
+                                                   for key, state in item["states"].items()):
+                        reason = "unavailable"
+                    else:
+                        results.append(item)
+                        continue
+                    missing.append({**seat.value(), "reason": reason})
+            finally:
+                for _, report in pending:
+                    report.request = report.captured = None
+        return {"version": version, "slide": slide, "results": results, "missing": missing,
+                "teacher": {key: json.loads(value) for key, value in teacher.items()}}
 
     def observe(self, run_id: str, online: tuple[Seat, ...], offset: int, known: object) -> dict:
         with self._lock:
@@ -147,3 +222,4 @@ class LessonViews:
     def drop(self, run_id: str) -> None:
         with self._lock:
             self._views.pop(run_id, None)
+            self._changed.notify_all()

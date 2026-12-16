@@ -347,6 +347,78 @@ class SharedLessonTest(unittest.TestCase):
         rows = views.observe(run, (b,), 0, None)["seats"]
         self.assertEqual([(row["replicaId"], row["connected"]) for row in rows], [("laptop", False), ("phone", True)])
 
+    def test_help_is_bound_to_a_seat_and_request(self) -> None:
+        run = self.open()
+        self.write(run, self.claim(run)["presenter"], 1, {"place": {"slide": "page"}})
+        live = f"/api/v1/live/{run}/"
+        teacher = f"/api/v1/teacher/lessons/{run}/"
+        stream = _Stream(self.base, live+"events", "s1", report=True)
+        self.streams.append(stream)
+        body = dict(connection=stream.next()["connection"], whole=True, version=1, slide="page", states={})
+
+        def send(seq, hand):
+            status, response = self.call(live+"report", "s1", "POST", {**body, "seq":seq, "raise": hand})
+            self.assertEqual(status, 200)
+            return response["hand"]
+
+        self.assertEqual(send(1,"one"), "one")
+        row = self.call(live+"observe", "t1", "POST", {})[1]["seats"][0]
+        self.assertEqual(row["hand"], "one")
+        resolve = dict(seat=dict(principalId="s1", replicaId="laptop"), hand="one")
+        for route, data in (("resolve", resolve), ("work", {}), ("collect", {"all":True, "version":1})):
+            for token in ("s1", "s2", "t2"):
+                self.assertIn(self.call(teacher+route, token, "POST", data)[0], (403, 404))
+        self.assertEqual(self.call(teacher+"resolve", "t1", "POST", resolve)[0], 200)
+        self.assertIsNone(send(2,"one"))
+        self.assertEqual(send(3,"two"), "two")
+        self.call(teacher+"resolve", "t1", "POST", resolve)
+        self.assertEqual(send(4,"two"), "two")
+
+    def test_collection_requests_fresh_work_beyond_the_visible_page(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        from time import sleep
+        from picopg.server.live.broker import Seat
+        from picopg.server.live.evidence import Collections
+        from picopg.server.live.runs import LessonError
+        run = self.open()
+        live = self.server.live
+        views = live.views
+        lesson = live.runs.get(run)
+        grant = dict(id="g", mode="open", allowed=["move"])
+        self.write(run, self.claim(run)["presenter"], 1,
+                   {"place":{"slide":"p"}, "exploration":{"scope":grant}, "p/other/v":"background"})
+        seats = [Seat("s1", str(index)) for index in range(6)]
+        bodies = {seat:dict(connection=views.connect(run, seat), version=1, slide="p", whole=True,
+                            states={"scope":dict(id="g", phase="personal", allowed=["move"])}) for seat in seats}
+        views.observe(run, tuple(seats), 0, None)
+        for seat in seats:
+            views.report(run, seat, dict(bodies[seat], seq=1, changes={"scope":{"p/item/value":"stale"}}))
+        with self.assertRaises(LessonError):
+            views.collect(run, ["s1"], None, 0)
+        with ThreadPoolExecutor() as pool:
+            task = pool.submit(views.collect, run, ["s1","s2"], None, 1)
+            for seat in seats:
+                for seq in range(2, 100):
+                    ack = views.report(run, seat, dict(bodies[seat], seq=seq))
+                    if ack["capture"]:
+                        break
+                    sleep(.01)
+                self.assertTrue(ack["capture"])
+                parts = {"place":{"slide":"p"}, "p/item/value":seat.replica_id}
+                views.report(run, seat, dict(bodies[seat], seq=seq+1, capture=ack["capture"], changes={"scope":parts}))
+                views.report(run, seat, dict(bodies[seat], seq=seq+2, whole=False, changes={"scope":{"p/item/value":"later"}}))
+            capture = task.result()
+        self.assertEqual(len(capture["results"]), 6)
+        self.assertEqual(capture["missing"], [{"principalId":"s2","reason":"absent"}])
+        with tempfile.TemporaryDirectory() as directory:
+            batch = Collections(Path(directory)).save(lesson, "t1", capture)
+            reopened = Collections(Path(directory))
+            self.assertEqual(reopened.list(lesson), [batch])
+            for index, row in enumerate(batch["entries"]):
+                saved = reopened.read(lesson, batch["id"], index)
+                self.assertEqual(saved["scopes"]["scope"]["p/item/value"], row["replicaId"])
+                self.assertEqual(saved["teacher"]["p/other/v"], "background")
+
     def test_private_reports_follow_connection_seat_and_experiment(self) -> None:
         run = self.open()
         presenter = self.claim(run)["presenter"]
