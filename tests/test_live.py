@@ -496,6 +496,35 @@ class SharedLessonTest(unittest.TestCase):
                 self.assertEqual(saved["scopes"]["scope"]["p/item/value"], row["replicaId"])
                 self.assertEqual(saved["teacher"], {"place": {"slide": "p"}, "p/other/v": "background"})
 
+    def test_work_collected_before_entries_had_their_own_background_still_opens(self) -> None:
+        from picopg.server.live.evidence import Collections
+        run = self.open()
+        lesson = self.server.live.runs.get(run)
+        work = self.server.live.work
+        assert work is not None
+        states = {"scope": {"id": "g", "revision": "r", "phase": "paused", "allowed": []}}
+        shared = {"place": {"slide": "p"}, "p/other/v": "shared"}
+        entries = [{"principalId": name, "replicaId": "laptop", "received": 1.5, "seq": 3, "states": states,
+                    "snapshot": work._save(work.snapshots, lesson, {"scope": {"p/item/value": name}})} for name in ("s1", "s2")]
+        old = {"runId": run, **lesson.lesson.value(), "collectedBy": "t1", "at": "2026-12-16T00:00:00Z", "version": 7, "slide": "p",
+               "entries": entries, "missing": [], "background": work._save(work.snapshots, lesson, shared)}
+        old_id = work._save(work.batches, lesson, old)
+        seat = {"principalId": "s1", "replicaId": "laptop"}
+        new = work.save(lesson, "t1", {"slide": "p", "missing": [], "results": [
+            {"seat": seat, "received": 2.5, "seq": 4, "states": states, "version": "e.9", "scopes": {}, "background": {"place": {"slide": "p"}, "p/other/v": "own"}},
+        ]})
+        stored = {path: path.read_bytes() for path in work.index.parent.rglob("*") if path.is_file()}
+        base = f"/api/v1/teacher/lessons/{run}/work"
+        batches = self.call(base, "t1", "POST", {})[1]["batches"]
+        self.assertEqual([batch["id"] for batch in batches], [new["id"], old_id])
+        self.assertEqual(batches[1], {**old, "id": old_id})
+        for index, name in enumerate(("s1", "s2")):
+            self.assertEqual(self.call(base, "t1", "POST", {"id": old_id, "index": index}),
+                             (200, {"teacher": shared, "scopes": {"scope": {"p/item/value": name}}}))
+        self.assertEqual(self.call(base, "t1", "POST", {"id": new["id"], "index": 0})[1]["teacher"]["p/other/v"], "own")
+        self.assertEqual(Collections(work.index.parent).read(lesson, old_id, 0)["teacher"], shared, "also after a restart")
+        self.assertEqual({path: path.read_bytes() for path in work.index.parent.rglob("*") if path.is_file()}, stored, "reading rewrites nothing")
+
     def test_a_teacher_who_goes_on_demonstrating_does_not_spoil_a_collection(self) -> None:
         from concurrent.futures import ThreadPoolExecutor
         run, views, presenter, _, (first, second), report, asked = self.collecting(2)

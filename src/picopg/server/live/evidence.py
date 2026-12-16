@@ -53,5 +53,7 @@ class Collections:
         if not 0 <= index < len(batch["entries"]):
             raise LessonError("unknown work")
         entry = batch["entries"][index]
-        return {"teacher": json.loads(self.snapshots.read(run.run_id, entry["background"])),
+        # Earlier batches kept one teacher picture for all their entries; they are never rewritten.
+        background = entry["background"] if "background" in entry else batch["background"]
+        return {"teacher": json.loads(self.snapshots.read(run.run_id, background)),
                 "scopes": json.loads(self.snapshots.read(run.run_id, entry["snapshot"]))}
