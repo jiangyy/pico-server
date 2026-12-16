@@ -45,7 +45,11 @@ class Report:
                 raise LessonError("unknown experiment")
             if state.get("phase") not in ("personal", "watch", "restoring", "failed", "paused"):
                 raise LessonError("invalid participation phase")
-            if set(state) != {"id", "phase", "allowed"}:
+            if state.get("revision") != grant.get("revision"):
+                raise LessonError("outdated classroom instruction")
+            if state["phase"] == "watch" and grant.get("mode") != "watch":
+                raise LessonError("unexpected viewing source")
+            if set(state) - {"id", "phase", "allowed", "revision"} or "allowed" not in state:
                 raise LessonError("invalid scope fields")
             expected = grant.get("allowed") if state["phase"] == "personal" else []
             if state["allowed"] != expected:

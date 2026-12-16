@@ -305,6 +305,29 @@ class SharedLessonTest(unittest.TestCase):
         self.assertEqual(self.write(run, first, 4, opened)[0], 409)
         self.assertEqual(self.stream(run, "s2").next()["view"]["parts"], paused)
 
+    def test_device_control_is_private_and_survives_takeover(self) -> None:
+        from picopg.server.live.broker import Seat
+        from picopg.server.live.runs import LessonError
+        views = self.server.live.views
+        run = self.open()
+        a, b = Seat("s1", "laptop"), Seat("s1", "phone")
+        public = dict(id="base", revision="r1", mode="open", allowed=["move"])
+        private = dict(id="new", revision="r2", mode="paused")
+        grant = dict(public, devices={'["s1","laptop"]': private})
+        first = self.claim(run)["presenter"]
+        self.write(run, first, 1, {"place":{"slide":"here"}, "exploration":{"scope":grant}})
+        self.assertEqual(json.loads(views.since(run, 0, a)[1])["exploration"]["scope"], public | private)
+        self.assertEqual(json.loads(views.since(run, 0, b)[1])["exploration"]["scope"], public)
+        self.assertEqual(self.claim(run)["parts"]["exploration"]["scope"], grant)
+        self.assertEqual(self.write(run, first, 2, {"exploration":{}})[0], 409)
+        body = dict(connection=views.connect(run, a), version=1, slide="here", seq=1, whole=True)
+        state = dict(id="new", revision="r2", phase="paused", allowed=[])
+        for wrong in (dict(id="base"), dict(revision="r1"), dict(phase="watch"), dict(allowed=["move"])):
+            with self.assertRaises(LessonError):
+                views.report(run, a, body | {"states":{"scope":state | wrong}})
+        views.report(run, a, body | {"states":{"scope":state}})
+        self.assertEqual(views.observe(run, (a,), 0, None)["seats"][0]["states"]["scope"], state)
+
     def test_reports_are_isolated_per_replica(self) -> None:
         from picopg.server.live.broker import Seat
         from picopg.server.live.view import NotPresenting

@@ -43,6 +43,25 @@ class _View:
     parts: dict[str, tuple[int, str]] = field(default_factory=dict)
 
 
+def for_seat(text: str, seat: Seat) -> str:
+    """Keep individual instructions on the podium and project only this seat's grant."""
+    if '"devices"' not in text:
+        return text
+    grants = json.loads(text)
+    key = json.dumps([seat.principal_id, seat.replica_id], ensure_ascii=False, separators=(",", ":"))
+    if isinstance(grants, dict):
+        for grant in grants.values():
+            if not isinstance(grant, dict):
+                continue
+            devices = grant.pop("devices", {})
+            override = devices.get(key) if isinstance(devices, dict) else None
+            if isinstance(override, dict):
+                for field_name in ("id", "mode", "revision"):
+                    if field_name in override:
+                        grant[field_name] = override[field_name]
+    return json.dumps(grants, ensure_ascii=False, separators=(",", ":"))
+
+
 class LessonViews:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -77,14 +96,17 @@ class LessonViews:
             view.parts.update({key: (view.version, text) for key, text in changed.items()})
             return True
 
-    def since(self, run_id: str, version: int) -> tuple[int, str]:
+    def since(self, run_id: str, version: int, seat: Seat | None = None) -> tuple[int, str]:
         """这一版以后变了的片，拼成一个 JSON 对象；从 0 起就是整份。"""
         with self._lock:
             view = self._views.get(run_id)
             if view is None:
                 return 0, "{}"
+            def project(key: str, text: str) -> str:
+                return for_seat(text, seat) if seat and key == "exploration" else text
+
             changed = (
-                f"{json.dumps(key, ensure_ascii=False)}:{text}"
+                f"{json.dumps(key, ensure_ascii=False)}:{project(key, text)}"
                 for key, (at, text) in view.parts.items() if at > version and not (version == 0 and text == "null")
             )
             return view.version, "{" + ",".join(changed) + "}"
@@ -106,7 +128,7 @@ class LessonViews:
             report = view.reports.get(seat) if view else None
             if not view or not report or not report.connection or body.get("connection") != report.connection:
                 raise NotPresenting("inactive student connection")
-            grants = json.loads(view.parts.get("exploration", (0, "{}"))[1]) or {}
+            grants = json.loads(for_seat(view.parts.get("exploration", (0, "{}"))[1], seat)) or {}
             place = json.loads(view.parts.get("place", (0, "{}"))[1])
             if not isinstance(place, dict) or not isinstance(grants, dict) or not place.get("slide"):
                 raise LessonError("lesson not ready")

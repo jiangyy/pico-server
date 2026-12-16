@@ -210,7 +210,7 @@ def _stream(handler: PicoRequestHandler, service: LiveService, run: LessonRun, s
                     continue
                 online = json.dumps(service.broker.teacher_online(run.run_id))
                 whole = json.dumps(sent == 0)
-                sent, parts = service.views.since(run.run_id, sent)
+                sent, parts = service.views.since(run.run_id, sent, seat)
                 event = f'{{"view":{{"whole":{whole},"teacher":{online},"parts":{parts}}}}}'
                 if connection:
                     event = f'{{"connection":"{connection}","version":{sent},' + event[1:]
