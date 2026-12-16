@@ -290,6 +290,21 @@ class SharedLessonTest(unittest.TestCase):
         self.assertEqual((status, body["error"]["code"]), (409, "lesson.superseded"))
         self.assertEqual(self.write(run, again["presenter"], 1, {"place": 2})[0], 200)
 
+    def test_exploration_follows_presenter_and_sequence_even_after_takeover(self) -> None:
+        run = self.open()
+        first = self.claim(run)["presenter"]
+        grant = {"id": "first", "code": False, "mode": "open", "seed": {}}
+        opened = {"exploration": {"tool": grant}}
+        paused = {"exploration": {"tool": {**grant, "mode": "paused"}}}
+        self.assertEqual(self.write(run, first, 1, opened, token="s1")[0], 403)
+        self.assertEqual(self.write(run, first, 2, opened)[0], 200)
+        self.assertEqual(self.write(run, first, 3, paused)[0], 200)
+        self.write(run, first, 3, opened)
+        self.write(run, first, 2, opened)
+        self.assertEqual(self.claim(run)["parts"], paused)
+        self.assertEqual(self.write(run, first, 4, opened)[0], 409)
+        self.assertEqual(self.stream(run, "s2").next()["view"]["parts"], paused)
+
     def test_ending_or_replacing_a_lesson_closes_every_stream(self) -> None:
         run = self.open()
         seat = self.stream(run, "s1")
