@@ -26,13 +26,14 @@ class Collections:
         entries = []
         for result in capture["results"]:
             entry = {**result["seat"], "received": result["received"], "seq": result["seq"],
-                     "states": result["states"], "snapshot": self._save(self.snapshots, run, result["scopes"])}
+                     "states": result["states"], "version": result["version"],
+                     "snapshot": self._save(self.snapshots, run, result["scopes"]),
+                     "background": self._save(self.snapshots, run, result["background"])}
             entries.append(entry)
         if not entries:
             return {"missing": capture["missing"], "entries": []}
         batch = {"runId": run.run_id, **run.lesson.value(), "collectedBy": teacher, "at": utc_now(),
-                 "version": capture["version"], "slide": capture["slide"], "entries": entries,
-                 "missing": capture["missing"], "background": self._save(self.snapshots, run, capture["teacher"])}
+                 "slide": capture["slide"], "entries": entries, "missing": capture["missing"]}
         return {**batch, "id": self._save(self.batches, run, batch)}
 
     def has_work(self, run: LessonRun) -> bool:
@@ -52,5 +53,5 @@ class Collections:
         if not 0 <= index < len(batch["entries"]):
             raise LessonError("unknown work")
         entry = batch["entries"][index]
-        return {"teacher": json.loads(self.snapshots.read(run.run_id, batch["background"])),
+        return {"teacher": json.loads(self.snapshots.read(run.run_id, entry["background"])),
                 "scopes": json.loads(self.snapshots.read(run.run_id, entry["snapshot"]))}

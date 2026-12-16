@@ -6,6 +6,7 @@ import json
 import queue
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -230,6 +231,9 @@ class SharedLessonTest(unittest.TestCase):
         self.assertEqual(status, 200, body)
         return body
 
+    def mark(self, run: str, version: int) -> str:
+        return self.server.live.views.mark(run, version)
+
     def write(self, run: str, presenter: str, seq: int, parts: dict, token: str = "t1"):
         return self.call(f"/api/v1/live/{run}/view", token, "POST", {"presenter": presenter, "seq": seq, "parts": parts})
 
@@ -315,15 +319,34 @@ class SharedLessonTest(unittest.TestCase):
         grant = dict(id="g", mode="open", allowed=[])
         self.write(run, token, 1, {"place": {"slide": "here"}, "exploration": {"x": grant},
                                    "showcase": {"author": "s2", "view": {"place": {"slide": "there"}}}})
-        body = dict(connection=views.connect(run, seat), version=1, slide="here", seq=1, whole=True,
+        body = dict(connection=views.connect(run, seat), version=self.mark(run, 1), slide="there", seq=1, whole=True,
                     states={"x": dict(id="g", phase="personal", allowed=[])})
         with self.assertRaises(LessonError):
-            views.collect(run, ["s1"], seat, 1)
-        with self.assertRaises(LessonError):
-            views.report(run, seat, body)
+            views.collect(run, ["s1"], seat, "here")
+        for wrong in ({}, {"states": {}, "slide": "here"}):
+            with self.assertRaises(LessonError):
+                views.report(run, seat, body | wrong)
         views.report(run, seat, body | {"states": {}})
+        self.assertEqual(views.observe(run, (seat,), 0, None)["seats"][0]["slide"], "there", "where a seat looks is not where the teacher stands")
         self.write(run, token, 2, {"showcase": None})
-        views.report(run, seat, body | {"seq": 2, "version": 2})
+        views.report(run, seat, body | {"seq": 2, "slide": "here", "version": self.mark(run, 2)})
+
+    def test_a_showcase_is_one_public_page_of_a_student_in_this_class(self) -> None:
+        run = self.open()
+        token = self.claim(run)["presenter"]
+        view = {"place": {"slide": "p"}, "gaps": [], "p/tower/world": 1, "p/beat": 2}
+        for wrong in (
+            {"author": "s3", "view": view}, {"author": "", "view": view}, {"author": "s1"}, "s1",
+            {"author": "s1", "view": view, "hint": "only for you"},
+            *({"author": "s1", "view": view | extra} for extra in (
+                {"exploration": {"x": {"hint": "private"}}}, {"showcase": {}}, {"other/tower/world": 1}, {"pp/tower": 1},
+                {"place": {"slide": "p", "hint": "private"}}, {"place": {}},
+            )),
+        ):
+            self.assertEqual(self.write(run, token, 1, {"place": {"slide": "p"}, "showcase": wrong})[0], 400, wrong)
+        self.assertEqual(self.claim(run)["parts"], {}, "a refused showcase leaves nothing behind")
+        token = self.claim(run)["presenter"]
+        self.assertEqual(self.write(run, token, 1, {"place": {"slide": "q"}, "showcase": {"author": "s1", "view": view}})[0], 200)
 
     def test_device_control_is_private_and_survives_takeover(self) -> None:
         from picopg.server.live.broker import Seat
@@ -340,7 +363,7 @@ class SharedLessonTest(unittest.TestCase):
         self.assertEqual(json.loads(views.since(run, 0, b)[1])["exploration"]["scope"], public)
         self.assertEqual(self.claim(run)["parts"]["exploration"]["scope"], grant)
         self.assertEqual(self.write(run, first, 2, {"exploration":{}})[0], 409)
-        body = dict(connection=views.connect(run, a), version=1, slide="here", seq=1, whole=True)
+        body = dict(connection=views.connect(run, a), version=self.mark(run, 1), slide="here", seq=1, whole=True)
         state = dict(id="new", revision="r2", phase="paused", allowed=[])
         for wrong in (dict(id="base"), dict(revision="r1"), dict(phase="watch"), dict(allowed=["move"])):
             with self.assertRaises(LessonError):
@@ -350,86 +373,120 @@ class SharedLessonTest(unittest.TestCase):
 
     def test_reports_are_isolated_per_replica(self) -> None:
         from picopg.server.live.broker import Seat
-        from picopg.server.live.view import NotPresenting
+        from picopg.server.live.view import StaleConnection
         views = self.server.live.views
         run = self.open()
         a, b = Seat("s1", "laptop"), Seat("s1", "phone")
         views.write(run, views.claim(run), 1, {"place": {"slide": "here"}})
         first, second = views.connect(run, a), views.connect(run, b)
-        body = dict(connection=first, seq=1, whole=True, version=1, slide="here", states={})
-        with self.assertRaises(NotPresenting):
+        body = dict(connection=first, seq=1, whole=True, version=self.mark(run, 1), slide="here", states={})
+        with self.assertRaises(StaleConnection):
             views.report(run, b, body)
         views.report(run, a, body)
         views.report(run, b, body | {"connection": second})
         views.disconnect(run, a, first)
-        with self.assertRaises(NotPresenting):
+        with self.assertRaises(StaleConnection):
             views.report(run, a, body)
         rows = views.observe(run, (b,), 0, None)["seats"]
         self.assertEqual([(row["replicaId"], row["connected"]) for row in rows], [("laptop", False), ("phone", True)])
 
-    def test_help_is_bound_to_a_seat_and_request(self) -> None:
+    def test_help_needs_no_report_and_is_bound_to_a_seat_and_request(self) -> None:
         run = self.open()
-        self.write(run, self.claim(run)["presenter"], 1, {"place": {"slide": "page"}})
         live = f"/api/v1/live/{run}/"
         teacher = f"/api/v1/teacher/lessons/{run}/"
-        stream = _Stream(self.base, live+"events", "s1", report=True)
+        stream = _Stream(self.base, live + "events", "s1", report=True)
         self.streams.append(stream)
-        body = dict(connection=stream.next()["connection"], whole=True, version=1, slide="page", states={})
+        self.assertEqual(stream.next()["hand"], {"raised": None, "resolved": None})
 
-        def send(seq, hand):
-            status, response = self.call(live+"report", "s1", "POST", {**body, "seq":seq, "raise": hand})
-            self.assertEqual(status, 200)
-            return response["hand"]
+        def send(hand, token="s1"):
+            return self.call(live + "hand", token, "POST", {"hand": hand})
 
-        self.assertEqual(send(1,"one"), "one")
-        row = self.call(live+"observe", "t1", "POST", {})[1]["seats"][0]
-        self.assertEqual(row["hand"], "one")
+        self.assertEqual(send("one"), (200, {"raised": "one", "resolved": None}), "nobody is presenting yet, and no picture has come")
+        self.assertEqual(stream.next()["hand"]["raised"], "one")
+        row = self.call(live + "observe", "t1", "POST", {})[1]["seats"][0]
+        self.assertEqual((row["hand"], row["principalId"], "slide" in row), ("one", "s1", False))
+        self.assertEqual(self.stream(run, "t1").next()["presence"]["online"], True)
+        self.assertEqual(stream.next()["hand"]["raised"], "one", "the teacher came online")
+        for token, status in (("t1", 403), ("s3", 404), ("t2", 404)):
+            self.assertEqual(send("x", token)[0], status)
+        for bad in ("", " ", None, 3, "x" * 65):
+            self.assertEqual(send(bad)[0], 400)
         resolve = dict(seat=dict(principalId="s1", replicaId="laptop"), hand="one")
-        for route, data in (("resolve", resolve), ("work", {}), ("collect", {"all":True, "version":1})):
+        for route, data in (("resolve", resolve), ("work", {}), ("collect", {"all": True, "slide": "p"})):
             for token in ("s1", "s2", "t2"):
-                self.assertIn(self.call(teacher+route, token, "POST", data)[0], (403, 404))
-        self.assertEqual(self.call(teacher+"resolve", "t1", "POST", resolve)[0], 200)
-        self.assertIsNone(send(2,"one"))
-        self.assertEqual(send(3,"two"), "two")
-        self.call(teacher+"resolve", "t1", "POST", resolve)
-        self.assertEqual(send(4,"two"), "two")
+                self.assertIn(self.call(teacher + route, token, "POST", data)[0], (403, 404))
+        self.assertEqual(self.call(teacher + "resolve", "t1", "POST", resolve)[0], 200)
+        self.assertEqual(stream.next()["hand"], {"raised": None, "resolved": "one"}, "the student hears it without asking")
+        self.assertEqual(send("one")[1], {"raised": None, "resolved": "one"}, "a late copy does not raise it again")
+        self.assertEqual(send("two")[1]["raised"], "two")
+        self.call(teacher + "resolve", "t1", "POST", resolve)
+        self.assertEqual(send("two")[1]["raised"], "two", "handling the first leaves the second up")
+
+    def test_a_picture_that_starts_over_never_reuses_a_version(self) -> None:
+        from picopg.server.live.view import LessonViews
+        from picopg.server.live.broker import Seat
+        before, after = LessonViews(), LessonViews()
+        for views, slide in ((before, "old"), (after, "new")):
+            views.write("r", views.claim("r"), 1, {"place": {"slide": slide}})
+        known = before.observe("r", (), 0, None)["version"]
+        self.assertEqual(before.observe("r", (), 0, known)["teacher"], {})
+        self.assertEqual(after.observe("r", (), 0, known)["teacher"], {"place": {"slide": "new"}})
+        from picopg.server.live.runs import LessonError
+        seat = Seat("s1", "laptop")
+        body = dict(connection=after.connect("r", seat), version=known, slide="new", seq=1, whole=True, states={})
+        for version in (known, 1, None, after.mark("r", 2), after.mark("r", 1) + "x"):
+            with self.assertRaises(LessonError):
+                after.report("r", seat, body | {"version": version})
+        after.report("r", seat, body | {"version": after.mark("r", 1)})
+
+    def collecting(self, seats: int = 1):
+        """一个开放了的实验和几台设备；answer 让一台设备照收到的要求交出一份。"""
+        from picopg.server.live.broker import Seat
+        run = self.open()
+        views = self.server.live.views
+        presenter = self.claim(run)["presenter"]
+        grant = dict(id="g", mode="open", allowed=["move"])
+        self.write(run, presenter, 1, {"place": {"slide": "p"}, "exploration": {"scope": grant}, "p/other/v": "background"})
+        found = [Seat("s1", str(index)) for index in range(seats)]
+        connections = {seat: views.connect(run, seat) for seat in found}
+        seqs = dict.fromkeys(found, 0)
+
+        def report(seat, version=1, whole=True, id="g", **body):
+            seqs[seat] += 1
+            states = {"scope": dict(id=id, phase="personal", allowed=["move"])}
+            return views.report(run, seat, dict(connection=connections[seat], seq=seqs[seat], version=self.mark(run, version),
+                                                slide="p", whole=whole, states=states) | body)
+
+        def asked(seat, version=1, **body):
+            for _ in range(300):
+                if capture := report(seat, version, **body)["capture"]:
+                    return capture
+                time.sleep(.01)
+            self.fail("nothing was asked")
+
+        return run, views, presenter, grant, found, report, asked
 
     def test_collection_requests_fresh_work_beyond_the_visible_page(self) -> None:
         from concurrent.futures import ThreadPoolExecutor
-        from time import sleep
-        from picopg.server.live.broker import Seat
         from picopg.server.live.evidence import Collections
         from picopg.server.live.runs import LessonError
-        run = self.open()
-        live = self.server.live
-        views = live.views
-        lesson = live.runs.get(run)
-        grant = dict(id="g", mode="open", allowed=["move"])
-        self.write(run, self.claim(run)["presenter"], 1,
-                   {"place":{"slide":"p"}, "exploration":{"scope":grant}, "p/other/v":"background"})
-        seats = [Seat("s1", str(index)) for index in range(6)]
-        bodies = {seat:dict(connection=views.connect(run, seat), version=1, slide="p", whole=True,
-                            states={"scope":dict(id="g", phase="personal", allowed=["move"])}) for seat in seats}
+        run, views, _, _, seats, report, asked = self.collecting(6)
+        lesson = self.server.live.runs.get(run)
         views.observe(run, tuple(seats), 0, None)
         for seat in seats:
-            views.report(run, seat, dict(bodies[seat], seq=1, changes={"scope":{"p/item/value":"stale"}}))
+            report(seat, changes={"scope": {"p/item/value": "stale"}})
         with self.assertRaises(LessonError):
-            views.collect(run, ["s1"], None, 0)
+            views.collect(run, ["s1"], None, "elsewhere")
         with ThreadPoolExecutor() as pool:
-            task = pool.submit(views.collect, run, ["s1","s2"], None, 1)
+            task = pool.submit(views.collect, run, ["s1", "s2"], None, "p")
             for seat in seats:
-                for seq in range(2, 100):
-                    ack = views.report(run, seat, dict(bodies[seat], seq=seq))
-                    if ack["capture"]:
-                        break
-                    sleep(.01)
-                self.assertTrue(ack["capture"])
-                parts = {"place":{"slide":"p"}, "p/item/value":seat.replica_id}
-                views.report(run, seat, dict(bodies[seat], seq=seq+1, capture=ack["capture"], changes={"scope":parts}))
-                views.report(run, seat, dict(bodies[seat], seq=seq+2, whole=False, changes={"scope":{"p/item/value":"later"}}))
+                capture = asked(seat)
+                parts = {"place": {"slide": "p"}, "p/item/value": seat.replica_id}
+                report(seat, capture=capture, changes={"scope": parts})
+                report(seat, whole=False, changes={"scope": {"p/item/value": "later"}})
             capture = task.result()
         self.assertEqual(len(capture["results"]), 6)
-        self.assertEqual(capture["missing"], [{"principalId":"s2","reason":"absent"}])
+        self.assertEqual(capture["missing"], [{"principalId": "s2", "reason": "absent"}])
         with tempfile.TemporaryDirectory() as directory:
             batch = Collections(Path(directory)).save(lesson, "t1", capture)
             reopened = Collections(Path(directory))
@@ -437,7 +494,43 @@ class SharedLessonTest(unittest.TestCase):
             for index, row in enumerate(batch["entries"]):
                 saved = reopened.read(lesson, batch["id"], index)
                 self.assertEqual(saved["scopes"]["scope"]["p/item/value"], row["replicaId"])
-                self.assertEqual(saved["teacher"]["p/other/v"], "background")
+                self.assertEqual(saved["teacher"], {"place": {"slide": "p"}, "p/other/v": "background"})
+
+    def test_a_teacher_who_goes_on_demonstrating_does_not_spoil_a_collection(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        run, views, presenter, _, (first, second), report, asked = self.collecting(2)
+        mine = {"scope": {"place": {"slide": "p"}, "p/item/value": "mine"}}
+        self.write(run, presenter, 2, {"p/other/v": "before"})
+        with ThreadPoolExecutor() as pool:
+            task = pool.submit(views.collect, run, ["s1"], None, "p")
+            capture = asked(first, 2)
+            self.write(run, presenter, 3, {"p/other/v": "shown to the second"})
+            self.write(run, presenter, 4, {"p/other/v": "shown to nobody yet", "q/else": 1})
+            # 还停在开始收集之前那一版：配不出当时的背景，不收，也不算错。
+            self.assertEqual(report(second, 1, capture=asked(second, 1), changes=mine)["capture"] is not None, True)
+            report(first, 2, capture=capture, changes=mine)
+            report(second, 3, capture=asked(second, 3), changes=mine)
+            got = task.result()
+        self.assertEqual(got["missing"], [])
+        self.assertEqual([(item["background"]["p/other/v"], item["version"]) for item in got["results"]],
+                         [("before", self.mark(run, 2)), ("shown to the second", self.mark(run, 3))])
+        self.assertNotIn("q/else", got["results"][1]["background"])
+        self.assertNotIn("exploration", got["results"][1]["background"])
+
+    def test_turning_the_page_keeps_what_came_in_and_a_reset_is_not_the_old_experiment(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        run, views, presenter, grant, (first, second, third), report, asked = self.collecting(3)
+        mine = {"scope": {"place": {"slide": "p"}, "p/item/value": "mine"}}
+        with ThreadPoolExecutor() as pool:
+            task = pool.submit(views.collect, run, ["s1"], None, "p")
+            report(first, capture=asked(first), changes=mine)
+            key = json.dumps(["s1", third.replica_id], separators=(",", ":"))
+            self.write(run, presenter, 2, {"exploration": {"scope": grant | {"devices": {key: {"id": "new"}}}}})
+            report(third, 2, id="new", capture=asked(third, 2, id="new"), changes=mine)
+            self.write(run, presenter, 3, {"place": {"slide": "q"}})
+            got = task.result()
+        self.assertEqual([item["seat"]["replicaId"] for item in got["results"]], [first.replica_id])
+        self.assertEqual({item["replicaId"]: item["reason"] for item in got["missing"]}, {second.replica_id: "moved", third.replica_id: "reset"})
 
     def test_private_reports_follow_connection_seat_and_experiment(self) -> None:
         run = self.open()
@@ -457,7 +550,7 @@ class SharedLessonTest(unittest.TestCase):
         def read():
             return self.call(base + "observe", "t1", "POST", {})[1]["seats"][0]
 
-        body = dict(connection=connect(), whole=True, version=1, seq=1, slide="here",
+        body = dict(connection=connect(), whole=True, version=self.mark(run, 1), seq=1, slide="here",
                     states={"scope": {"id":"a", "phase":"personal", "allowed":["move"]}})
         read()
         self.assertEqual(send("s2"), 409)
@@ -473,7 +566,7 @@ class SharedLessonTest(unittest.TestCase):
         self.assertEqual(send(seq=3), 409)
         self.assertEqual(send(connection=new, whole=False), 400)
         self.write(run, presenter, 2, {"exploration": {"scope": {**grant, "id":"b"}}})
-        self.assertEqual(send(connection=new, version=2), 400)
+        self.assertEqual(send(connection=new, version=self.mark(run, 2)), 400)
         self.assertEqual(send(connection=new), 400)
         self.call(f"/api/v1/teacher/lessons/{run}/end", "t1", "POST", {})
         self.assertEqual(send(connection=new), 404)

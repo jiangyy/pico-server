@@ -12,7 +12,7 @@ from picopg.server.common.validation import require_non_blank_text
 from picopg.server.live.broker import MessageTooLarge, Seat, Shown
 from picopg.server.live.runs import LessonError, LessonRun
 from picopg.server.live.service import LessonNotFound, LiveService, NotTheTeacher
-from picopg.server.live.view import NotPresenting, Unclaimed, ViewTooLarge
+from picopg.server.live.view import NotPresenting, StaleConnection, Unclaimed, ViewTooLarge
 from picopg.server.playgrounds.packages import PackageError
 from picopg.server.replication import logger
 
@@ -53,6 +53,8 @@ def dispatch_live(handler: PicoRequestHandler, path: str) -> bool:
         handler.error(403, "lesson.forbidden", str(error))
     except NotPresenting as error:
         handler.error(409, "lesson.superseded", str(error))
+    except StaleConnection as error:
+        handler.error(409, "lesson.reconnected", str(error))
     except Unclaimed as error:
         handler.error(409, "lesson.unclaimed", str(error))
     except ViewTooLarge as error:
@@ -100,13 +102,14 @@ def _teacher(handler: PicoRequestHandler, service: LiveService, teacher: str, re
             if not target or not isinstance(body.get("hand"), str):
                 raise LessonError("missing hand")
             service.views.resolve(run_id, target, body["hand"])
-            service.broker.hands_changed(run_id)
+            service.broker.hands_changed(run_id, target)
             result = {}
         else:
             run = service.presenting(teacher, run_id)
-            if type(body.get("version")) is not int or (target is None and body.get("all") is not True):
+            slide = require_non_blank_text(body.get("slide"), "slide", error_type=LessonError)
+            if target is None and body.get("all") is not True:
                 raise LessonError("specify a seat or the whole class")
-            captured = service.views.collect(run_id, service.roster(run), target, body["version"])
+            captured = service.views.collect(run_id, service.roster(run), target, slide)
             service.teaching(teacher, run_id)
             result = service.work.save(run, teacher, captured)
         handler.send_json(200, result, (("Cache-Control", "no-store"),))
@@ -121,14 +124,14 @@ def _live(handler: PicoRequestHandler, service: LiveService, identity: Authentic
         handler.send_json(200, {"lessons": [run.value() for run in service.of_student(identity.principal_id)]},
                           (("Cache-Control", "no-store"),))
         return
-    if len(rest) != 2 or not rest[0] or rest[1] not in ("events", "messages", "design", "present", "view", "report", "observe"):
+    if len(rest) != 2 or not rest[0] or rest[1] not in ("events", "messages", "design", "present", "view", "report", "observe", "hand"):
         handler.error(404, "route.not_found", "route not found")
         return
     if rest[1] in ("present", "view"):
-        _present(handler, service, service.presenting(identity.principal_id, unquote(rest[0])).run_id, rest[1])
+        _present(handler, service, service.presenting(identity.principal_id, unquote(rest[0])), rest[1])
         return
     run, seat = _role(service, identity, unquote(rest[0]))
-    if rest[1] in ("report", "observe"):
+    if rest[1] in ("report", "observe", "hand"):
         if run.lesson is None or (seat is None) != (rest[1] == "observe"):
             raise NotTheTeacher("invalid classroom role")
         if handler.command != "POST":
@@ -137,10 +140,12 @@ def _live(handler: PicoRequestHandler, service: LiveService, identity: Authentic
         body = handler.read_json()
         if not isinstance(body, dict):
             raise LessonError("expected object")
-        if seat is not None:
+        if rest[1] == "hand":
+            hand = require_non_blank_text(body.get("hand"), "hand", error_type=LessonError)
+            result = service.views.raise_hand(run.run_id, seat, hand)
+            service.broker.hands_changed(run.run_id, seat)
+        elif seat is not None:
             result = service.views.report(run.run_id, seat, body)
-            if body.get("raise"):
-                service.broker.hands_changed(run.run_id)
         else:
             offset = body.get("offset", 0)
             if type(offset) is not int or offset < 0:
@@ -181,11 +186,12 @@ def _live(handler: PicoRequestHandler, service: LiveService, identity: Authentic
         handler.error(405, "method.not_allowed", "method not allowed")
 
 
-def _present(handler: PicoRequestHandler, service: LiveService, run_id: str, route: str) -> None:
+def _present(handler: PicoRequestHandler, service: LiveService, run: LessonRun, route: str) -> None:
     """老师的页面接手这节课（回答此刻的样子，刷新后照它接着讲），或者写下变了的几片。"""
     if handler.command != "POST":
         handler.error(405, "method.not_allowed", "method not allowed")
         return
+    run_id = run.run_id
     body = handler.read_json()
     if route == "present":
         presenter = service.views.claim(run_id)
@@ -197,6 +203,9 @@ def _present(handler: PicoRequestHandler, service: LiveService, run_id: str, rou
     seq = body["seq"]
     if isinstance(seq, bool) or not isinstance(seq, int):
         raise LessonError("seq must be an integer")
+    showcase = body["parts"].get("showcase")
+    if isinstance(showcase, Mapping) and showcase.get("author") not in service.roster(run):
+        raise LessonError("a showcase comes from a student of this class")
     presenter = require_non_blank_text(body["presenter"], "presenter", error_type=LessonError)
     if service.views.write(run_id, presenter, seq, body["parts"]):
         service.broker.shown(run_id)
@@ -265,7 +274,9 @@ def _stream(handler: PicoRequestHandler, service: LiveService, run: LessonRun, s
                 sent, parts = service.views.since(run.run_id, sent, seat)
                 event = f'{{"view":{{"whole":{whole},"teacher":{online},"parts":{parts}}}}}'
                 if connection:
-                    event = f'{{"connection":"{connection}","version":{sent},' + event[1:]
+                    about = json.dumps({"connection": connection, "version": service.views.mark(run.run_id, sent),
+                                        "hand": service.views.hand(run.run_id, seat)})
+                    event = about[:-1] + "," + event[1:]
             handler.wfile.write(b"data: " + event.encode("utf-8") + b"\n\n")
             handler.wfile.flush()
     except (ConnectionError, BrokenPipeError, OSError):

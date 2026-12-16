@@ -112,9 +112,10 @@ class Broker:
             if box.seat is not None:
                 box.shown()
 
-    def hands_changed(self, run_id: str) -> None:
+    def hands_changed(self, run_id: str, seat: Seat) -> None:
+        """举手或处理了：老师和举手的那台设备都要知道。"""
         for box in self._of(run_id):
-            if box.seat is None:
+            if box.seat is None or box.seat == seat:
                 box.shown()
 
     def seats(self, run_id: str) -> tuple[Seat, ...]:
