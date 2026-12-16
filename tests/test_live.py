@@ -421,6 +421,7 @@ class SharedLessonTest(unittest.TestCase):
         self.assertEqual(send("two")[1]["raised"], "two")
         self.call(teacher + "resolve", "t1", "POST", resolve)
         self.assertEqual(send("two")[1]["raised"], "two", "handling the first leaves the second up")
+        self.assertEqual(send("one")[1]["raised"], "two", "a copy of the first that comes last does not take its place")
 
     def test_a_picture_that_starts_over_never_reuses_a_version(self) -> None:
         from picopg.server.live.view import LessonViews

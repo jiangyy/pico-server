@@ -236,8 +236,7 @@ class LessonViews:
             raise LessonError("invalid hand")
         with self._lock:
             state = self._views.setdefault(run_id, _View()).hands.setdefault(seat, Hand())
-            if hand != state.last:
-                state.raised = state.last = hand
+            state.up(hand)
             return state.value()
 
     def hand(self, run_id: str, seat: Seat) -> dict:

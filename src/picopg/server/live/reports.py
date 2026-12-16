@@ -3,6 +3,7 @@
 import json
 import secrets
 import time
+from collections import deque
 from dataclasses import dataclass, field
 
 from picopg.server.live.broker import Seat
@@ -13,13 +14,18 @@ LIMIT = 1024 * 1024
 
 @dataclass
 class Hand:
-    """一台设备的举手。last 记着最近那次，老师处理过以后学生才认得出是哪次被处理了。"""
+    """一台设备的举手。heard 记着最近听过的几次：学生认得出哪次被处理了，迟到的旧一次也不会再举起来。"""
 
     raised: str | None = None
-    last: str | None = None
+    heard: deque[str] = field(default_factory=lambda: deque(maxlen=16))
+
+    def up(self, hand: str) -> None:
+        if hand not in self.heard:
+            self.heard.append(hand)
+            self.raised = hand
 
     def value(self) -> dict[str, str | None]:
-        return {"raised": self.raised, "resolved": self.last if self.raised is None else None}
+        return {"raised": self.raised, "resolved": self.heard[-1] if self.heard and self.raised is None else None}
 
 
 @dataclass
