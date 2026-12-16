@@ -37,9 +37,9 @@ def _call(base: str, path: str, token: str, method: str = "GET", value: object |
 class _Stream:
     """一路事件流：后台线程逐行读，每条 data 解成 JSON 放进队列；流结束放 None。"""
 
-    def __init__(self, base: str, path: str, token: str) -> None:
+    def __init__(self, base: str, path: str, token: str, report: bool = False) -> None:
         self.events: queue.Queue[object] = queue.Queue()
-        request = urllib.request.Request(base + path, headers={"Authorization": f"Bearer {token}"})
+        request = urllib.request.Request(base + path, headers={"Authorization": f"Bearer {token}", **({"X-Pico-Participation":"1"} if report else {})})
         self.response = urllib.request.urlopen(request, timeout=5)
         self.thread = threading.Thread(target=self._read, daemon=True)
         self.thread.start()
@@ -304,6 +304,64 @@ class SharedLessonTest(unittest.TestCase):
         self.assertEqual(self.claim(run)["parts"], paused)
         self.assertEqual(self.write(run, first, 4, opened)[0], 409)
         self.assertEqual(self.stream(run, "s2").next()["view"]["parts"], paused)
+
+    def test_reports_are_isolated_per_replica(self) -> None:
+        from picopg.server.live.broker import Seat
+        from picopg.server.live.view import NotPresenting
+        views = self.server.live.views
+        run = self.open()
+        a, b = Seat("s1", "laptop"), Seat("s1", "phone")
+        views.write(run, views.claim(run), 1, {"place": {"slide": "here"}})
+        first, second = views.connect(run, a), views.connect(run, b)
+        body = dict(connection=first, seq=1, whole=True, version=1, slide="here", states={})
+        with self.assertRaises(NotPresenting):
+            views.report(run, b, body)
+        views.report(run, a, body)
+        views.report(run, b, body | {"connection": second})
+        views.disconnect(run, a, first)
+        with self.assertRaises(NotPresenting):
+            views.report(run, a, body)
+        rows = views.observe(run, (b,), 0, None)["seats"]
+        self.assertEqual([(row["replicaId"], row["connected"]) for row in rows], [("laptop", False), ("phone", True)])
+
+    def test_private_reports_follow_connection_seat_and_experiment(self) -> None:
+        run = self.open()
+        presenter = self.claim(run)["presenter"]
+        grant = {"id": "a", "mode": "open", "allowed": ["move"]}
+        self.write(run, presenter, 1, {"place": {"slide": "here"}, "exploration": {"scope": grant}})
+        base = f"/api/v1/live/{run}/"
+
+        def connect():
+            stream = _Stream(self.base, base + "events", "s1", report=True)
+            self.streams.append(stream)
+            return stream.next()["connection"]
+
+        def send(token="s1", **values):
+            return self.call(base + "report", token, "POST", body | values)[0]
+
+        def read():
+            return self.call(base + "observe", "t1", "POST", {})[1]["seats"][0]
+
+        body = dict(connection=connect(), whole=True, version=1, seq=1, slide="here",
+                    states={"scope": {"id":"a", "phase":"personal", "allowed":["move"]}})
+        read()
+        self.assertEqual(send("s2"), 409)
+        self.assertEqual(send("t1"), 403)
+        self.assertEqual(send("s3"), 404)
+        self.assertEqual(self.call(base+"observe", "s1", "POST", {})[0], 403)
+        self.assertEqual(self.call(base+"observe", "t2", "POST", {})[0], 404)
+        self.assertEqual(send(changes={"scope":{"x":1}}), 200)
+        self.assertEqual(send(seq=2, whole=False, changes={"scope":{"y":2}}), 200)
+        self.assertEqual(send(changes={"scope":{"x":0}}), 200)
+        self.assertEqual(read()["scopes"], {"scope":{"x":1,"y":2}})
+        new = connect()
+        self.assertEqual(send(seq=3), 409)
+        self.assertEqual(send(connection=new, whole=False), 400)
+        self.write(run, presenter, 2, {"exploration": {"scope": {**grant, "id":"b"}}})
+        self.assertEqual(send(connection=new, version=2), 400)
+        self.assertEqual(send(connection=new), 400)
+        self.call(f"/api/v1/teacher/lessons/{run}/end", "t1", "POST", {})
+        self.assertEqual(send(connection=new), 404)
 
     def test_ending_or_replacing_a_lesson_closes_every_stream(self) -> None:
         run = self.open()

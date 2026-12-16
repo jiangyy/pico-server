@@ -9,9 +9,12 @@ from __future__ import annotations
 import json
 import secrets
 import threading
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+from picopg.server.live.broker import Seat
+from picopg.server.live.reports import Report, observations
 from picopg.server.live.runs import LessonError
 
 #: 一节课此刻全部公开状态加起来最多这么大。
@@ -32,6 +35,7 @@ class ViewTooLarge(LessonError):
 
 @dataclass(slots=True)
 class _View:
+    reports: dict[Seat, Report] = field(default_factory=dict)
     presenter: str | None = None
     seq: int = 0
     version: int = 0
@@ -84,6 +88,39 @@ class LessonViews:
                 for key, (at, text) in view.parts.items() if at > version and not (version == 0 and text == "null")
             )
             return view.version, "{" + ",".join(changed) + "}"
+
+    def connect(self, run_id: str, seat: Seat) -> str:
+        with self._lock:
+            view = self._views.setdefault(run_id, _View())
+            return view.reports.setdefault(seat, Report()).connect()
+
+    def disconnect(self, run_id: str, seat: Seat, token: str) -> None:
+        with self._lock:
+            view = self._views.get(run_id)
+            if view and (report := view.reports.get(seat)) and report.connection == token:
+                report.connection = None
+
+    def report(self, run_id: str, seat: Seat, body: dict) -> dict:
+        with self._lock:
+            view = self._views.get(run_id)
+            report = view.reports.get(seat) if view else None
+            if not view or not report or not report.connection or body.get("connection") != report.connection:
+                raise NotPresenting("inactive student connection")
+            grants = json.loads(view.parts.get("exploration", (0, "{}"))[1]) or {}
+            place = json.loads(view.parts.get("place", (0, "{}"))[1])
+            if not isinstance(place, dict) or not isinstance(grants, dict) or not place.get("slide"):
+                raise LessonError("lesson not ready")
+            report.update(body, view.version, grants, place["slide"])
+            return {"seq": report.seq, "detail": time.monotonic() <= report.requested_until,
+                    "limited": report.status.get("limited", False)}
+
+    def observe(self, run_id: str, online: tuple[Seat, ...], offset: int, known: object) -> dict:
+        with self._lock:
+            view = self._views.get(run_id, _View())
+            parts = {key: text for key, (_, text) in view.parts.items() if key != "exploration" and view.version != known}
+            rows = observations(view.reports, online, offset)
+            version = view.version
+        return {"version": version, "seats": rows, "teacher": {k: json.loads(v) for k, v in parts.items()}}
 
     def drop(self, run_id: str) -> None:
         with self._lock:

@@ -78,13 +78,32 @@ def _live(handler: PicoRequestHandler, service: LiveService, identity: Authentic
         handler.send_json(200, {"lessons": [run.value() for run in service.of_student(identity.principal_id)]},
                           (("Cache-Control", "no-store"),))
         return
-    if len(rest) != 2 or not rest[0] or rest[1] not in ("events", "messages", "design", "present", "view"):
+    if len(rest) != 2 or not rest[0] or rest[1] not in ("events", "messages", "design", "present", "view", "report", "observe"):
         handler.error(404, "route.not_found", "route not found")
         return
     if rest[1] in ("present", "view"):
         _present(handler, service, service.presenting(identity.principal_id, unquote(rest[0])).run_id, rest[1])
         return
     run, seat = _role(service, identity, unquote(rest[0]))
+    if rest[1] in ("report", "observe"):
+        if run.lesson is None or (seat is None) != (rest[1] == "observe"):
+            raise NotTheTeacher("invalid classroom role")
+        if handler.command != "POST":
+            handler.error(405, "method.not_allowed", "method not allowed")
+            return
+        body = handler.read_json()
+        if not isinstance(body, dict):
+            raise LessonError("expected object")
+        if seat is not None:
+            result = service.views.report(run.run_id, seat, body)
+        else:
+            offset = body.get("offset", 0)
+            if type(offset) is not int or offset < 0:
+                raise LessonError("invalid observation offset")
+            result = service.views.observe(run.run_id, service.broker.seats(run.run_id), offset, body.get("known"))
+            result.update(runId=run.run_id, versionId=run.lesson.version_id, roster=service.roster(run))
+        handler.send_json(200, result, (("Cache-Control", "no-store"),))
+        return
     if rest[1] == "design":
         if handler.command != "GET":
             handler.error(405, "method.not_allowed", "method not allowed")
@@ -161,7 +180,10 @@ def _stream(handler: PicoRequestHandler, service: LiveService, run: LessonRun, s
     heartbeat = HEARTBEAT_SECONDS if run.lesson is None else min(HEARTBEAT_SECONDS, LESSON_HEARTBEAT_SECONDS)
     #: 这一路已经送到第几版：一连上从 0 起，送的就是整份。
     sent = 0
+    connection = None
     if run.lesson is not None and seat is not None:
+        if handler.headers.get("X-Pico-Participation") == "1":
+            connection = service.views.connect(run.run_id, seat)
         box.shown()
     try:
         handler.send_response(200)
@@ -190,6 +212,8 @@ def _stream(handler: PicoRequestHandler, service: LiveService, run: LessonRun, s
                 whole = json.dumps(sent == 0)
                 sent, parts = service.views.since(run.run_id, sent)
                 event = f'{{"view":{{"whole":{whole},"teacher":{online},"parts":{parts}}}}}'
+                if connection:
+                    event = f'{{"connection":"{connection}","version":{sent},' + event[1:]
             handler.wfile.write(b"data: " + event.encode("utf-8") + b"\n\n")
             handler.wfile.flush()
     except (ConnectionError, BrokenPipeError, OSError):
@@ -198,4 +222,6 @@ def _stream(handler: PicoRequestHandler, service: LiveService, run: LessonRun, s
         handler.close_connection = True
         if box.overflowed.is_set():
             logger.warning("live stream fell behind; closing it so the client reconnects")
+        if connection and seat:
+            service.views.disconnect(run.run_id, seat, connection)
         service.broker.close(box)

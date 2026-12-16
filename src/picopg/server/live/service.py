@@ -130,6 +130,10 @@ class LiveService:
             raise LessonNotFound("lesson not found")
         return run
 
+    def roster(self, run: LessonRun) -> list[str]:
+        return sorted(student for roster in self._directory().rosters if roster.class_id == run.class_id
+                      for student in roster.students)
+
     def of_teacher(self, teacher: str) -> tuple[LessonRun, ...]:
         return self.runs.active(self._taught(teacher))
 
