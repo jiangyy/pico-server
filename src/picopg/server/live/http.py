@@ -86,7 +86,11 @@ def _teacher(handler: PicoRequestHandler, service: LiveService, teacher: str, re
     elif len(rest) == 2 and rest[0] == "published" and handler.command == "GET":
         _send_text(handler, service.published_package(teacher, unquote(rest[1])))
     elif len(rest) == 2 and rest[0] == "published" and handler.command == "DELETE":
-        service.withdraw(teacher, unquote(rest[1]))
+        body = handler.read_json()
+        if not isinstance(body, dict) or set(body) != {"versionId"}:
+            raise LessonError("expected versionId")
+        version = require_non_blank_text(body["versionId"], "versionId", error_type=LessonError)
+        service.withdraw(teacher, unquote(rest[1]), version)
         handler.send_json(200, {"lessonId": unquote(rest[1])})
     elif rest == [] and handler.command == "POST":
         handler.send_json(201, {"lesson": service.start(teacher, handler.read_json()).value()})

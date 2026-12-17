@@ -61,7 +61,7 @@ class LiveService:
             return self._start_lesson(teacher, body)
         if not isinstance(body, Mapping) or not set(body) <= {"classId", "playgroundId", "versionId"} or not {"classId", "playgroundId"} <= set(body):
             raise LessonError("body must contain classId and playgroundId")
-        class_id = require_non_blank_text(body["classId"], "classId", error_type=LessonError)
+        class_id = require_non_blank_text(body.get("classId"), "classId", error_type=LessonError)
         playground_id = require_non_blank_text(body["playgroundId"], "playgroundId", error_type=LessonError)
         if class_id not in self._taught(teacher):
             raise LessonNotFound("class is not yours")
@@ -78,7 +78,7 @@ class LiveService:
         return self._opened(class_id, lambda: self.runs.start(class_id, teacher, playground_id, version_id))
 
     def _start_lesson(self, teacher: str, body: Mapping[str, object]) -> LessonRun:
-        class_id = require_non_blank_text(body["classId"], "classId", error_type=LessonError)
+        class_id = require_non_blank_text(body.get("classId"), "classId", error_type=LessonError)
         if class_id not in self._taught(teacher):
             raise LessonNotFound("class is not yours")
         if self._designs is None:
@@ -140,13 +140,18 @@ class LiveService:
         with self._lifecycle:
             return self._mine(teacher).publish(teacher, body, body["replaces"])
 
-    def withdraw(self, teacher: str, lesson_id: str) -> None:
-        """正在上的先下课：讲台刷新时还要取它的讲稿。"""
-        published = self._mine(teacher)
-        if any(run.lesson is not None and run.lesson.lesson_id == lesson_id for run in self.of_teacher(teacher)):
-            raise LessonInClass("this lesson is being taught")
-        if not published.withdraw(teacher, lesson_id):
-            raise LessonNotFound("lesson not found")
+    def withdraw(self, teacher: str, lesson_id: str, version: str) -> None:
+        with self._lifecycle:
+            published = self._mine(teacher)
+            current = next((item for item in published.of(teacher) if item.lesson_id == lesson_id), None)
+            if current is None:
+                raise LessonNotFound("lesson not found")
+            if current.version_id != version:
+                raise LessonConflict("published lesson changed")
+            if any(run.teacher == teacher and run.lesson and run.lesson.lesson_id == lesson_id
+                   for run in self.runs.active()):
+                raise LessonInClass("this lesson is being taught")
+            published.withdraw(teacher, lesson_id)
 
     def published_package(self, teacher: str, lesson_id: str) -> bytes:
         package = self._mine(teacher).read(teacher, lesson_id)

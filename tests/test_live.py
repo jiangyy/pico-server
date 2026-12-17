@@ -299,8 +299,12 @@ class SharedLessonTest(unittest.TestCase):
         original = {**DESIGN, "slides": [{**DESIGN["slides"][0], "notes": "A"}]}
         package = {"design": original, "aids": [AID]}
         first = self.call(root + "/published", "t1", "POST", {**package, "replaces": None})[1]["lesson"]
+        self.assertEqual(self.call(root, "t1", "POST", {"privateDesign": original})[0], 400)
         start = {"classId": "c1", "privateDesign": original, "aids": [AID], "published": True}
         run = self.call(root, "t1", "POST", start)[1]["lesson"]["runId"]
+        replay = type(self.server.live.runs)(self.server)
+        self.assertEqual(replay.get(run).private_version, first["versionId"])
+        self.assertNotIn("privateVersion", self.call("/api/v1/live", "s1")[1]["lessons"][0])
         for notes, aids in (("B", [AID]), ("C", [])):
             changed = {**DESIGN, "slides": [{**DESIGN["slides"][0], "notes": notes}]}
             first = self.call(root + "/published", "t1", "POST", {
@@ -316,22 +320,59 @@ class SharedLessonTest(unittest.TestCase):
         self.assertEqual(self.call(f"{root}/{legacy}/design", "t1"), (200, DESIGN))
         self.assertEqual(self.call(f"{root}/{run}/design", "t1")[0], 404)
 
+    def test_start_and_withdraw_have_only_one_winner(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        root = "/api/v1/teacher/lessons"
+        package = {"design": DESIGN, "aids": [], "replaces": None}
+        first = self.call(root + "/published", "t1", "POST", package)[1]["lesson"]
+        start = {"classId": "c1", "privateDesign": DESIGN, "aids": [], "published": True}
+        ready = threading.Barrier(2)
+
+        def race(path, method, body):
+            ready.wait(timeout=3)
+            return self.call(root + path, "t1", method, body)[0]
+
+        with ThreadPoolExecutor(2) as pool:
+            opened = pool.submit(race, "", "POST", start)
+            removed = pool.submit(race, "/published/hanoi-eight", "DELETE", {"versionId": first["versionId"]})
+            self.assertIn((opened.result(), removed.result()), ((201, 409), (409, 200)))
+        self.assertEqual(bool(self.call(root, "t1")[1]["lessons"]),
+                         bool(self.call(root + "/published", "t1")[1]["lessons"]))
+
+    def test_stale_withdrawal_and_stale_start_cannot_change_the_current_lesson(self) -> None:
+        root = "/api/v1/teacher/lessons"
+        path = root + "/published/hanoi-eight"
+        package = {"design": DESIGN, "aids": []}
+        first = self.call(root + "/published", "t1", "POST", {**package, "replaces": None})[1]["lesson"]
+        updated = {**package, "aids": [AID], "replaces": first["versionId"]}
+        second = self.call(root + "/published", "t1", "POST", updated)[1]["lesson"]
+        self.assertEqual(self.call(path, "t1", "DELETE", {})[0], 400)
+        status, body = self.call(path, "t1", "DELETE", {"versionId": first["versionId"]})
+        self.assertEqual((status, body["error"]["code"]), (409, "lesson.conflict"))
+        self.assertEqual(self.call(root + "/published", "t1")[1]["lessons"], [second])
+        self.assertEqual(self.call(path, "t1", "DELETE", {"versionId": second["versionId"]})[0], 200)
+        start = {"classId": "c1", "privateDesign": DESIGN, "aids": [AID], "published": True}
+        self.assertEqual(self.call(root, "t1", "POST", start)[0], 409)
+        self.assertEqual(self.call(root, "t1")[1]["lessons"], [])
+
     def test_a_teacher_withdraws_a_lesson_no_class_is_in(self) -> None:
         root = "/api/v1/teacher/lessons/published"
         package = {"design": DESIGN, "aids": [AID]}
         first = self.call(root, "t1", "POST", {**package, "replaces": None})[1]["lesson"]
+        expected = {"versionId": first["versionId"]}
         for token in ("t2", "s1"):
-            self.assertEqual(self.call(f"{root}/hanoi-eight", token, "DELETE")[0], 404)
+            self.assertEqual(self.call(f"{root}/hanoi-eight", token, "DELETE", expected)[0], 404)
         run = self.call("/api/v1/teacher/lessons", "t1", "POST", {"classId": "c1", **package})[1]["lesson"]["runId"]
-        status, body = self.call(f"{root}/hanoi-eight", "t1", "DELETE")
-        self.assertEqual((status, body["error"]["code"]), (409, "lesson.in_class"), "the podium still reads its notes")
+        status, body = self.call(f"{root}/hanoi-eight", "t1", "DELETE", expected)
+        self.assertEqual((status, body["error"]["code"]), (409, "lesson.in_class"), "the lesson is still active")
         self.assertEqual(self.call(root, "t1")[1]["lessons"], [first])
         self.assertEqual(self.call(f"/api/v1/teacher/lessons/{run}/end", "t1", "POST", {})[0], 200)
 
-        self.assertEqual(self.call(f"{root}/hanoi-eight", "t1", "DELETE")[0], 200)
+        self.assertEqual(self.call(f"{root}/hanoi-eight", "t1", "DELETE", expected)[0], 200)
         self.assertEqual(self.call(root, "t1"), (200, {"lessons": []}))
         self.assertEqual(self.call(f"{root}/hanoi-eight", "t1")[0], 404)
-        self.assertEqual(self.call(f"{root}/hanoi-eight", "t1", "DELETE")[0], 404, "once")
+        self.assertEqual(self.call(f"{root}/hanoi-eight", "t1", "DELETE", expected)[0], 404, "once")
         self.assertEqual(self.call(root, "t1", "POST", {**package, "replaces": None})[0], 201, "it can be published again")
         self.assertEqual(len(self.call(root, "t1")[1]["lessons"]), 1)
 

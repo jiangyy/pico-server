@@ -6,7 +6,6 @@ A class never reads it: starting a lesson stores the class's own version, withou
 
 from __future__ import annotations
 
-import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
@@ -38,12 +37,13 @@ class PublishedLesson:
 
 
 class PublishedLessons:
+    """LiveService serializes publication changes with starting and ending lessons."""
+
     def __init__(self, server: LessonServer, packages: FilePackageStore, clock: Callable[[], str] = utc_now) -> None:
         self._server = server
         self._store = server.store
         self._packages = packages
         self._clock = clock
-        self._lock = threading.Lock()
 
     def of(self, teacher: str) -> tuple[PublishedLesson, ...]:
         """每节课最新的一版，新发布的在前；撤下的不在里面。"""
@@ -64,24 +64,18 @@ class PublishedLessons:
     def publish(self, teacher: str, package: Mapping[str, object], replaces: object) -> PublishedLesson:
         """replaces 是老师看到的、这节课此刻的版本，还没发布过是 None。"""
         read = read_package(package)
-        with self._lock:
-            current = next((item for item in self.of(teacher) if item.lesson_id == read.lesson_id), None)
-            if current is not None and current.version_id == read.version_id:
-                return current
-            if replaces != (None if current is None else current.version_id):
-                raise LessonConflict("this lesson was published from somewhere else")
-            self._packages.put(read.lesson_id, read.version_id, read.payload)
-            lesson = PublishedLesson(read.lesson_id, read.title, read.version_id, self._clock())
-            self._write(teacher, {"type": PUBLISHED, **lesson.value()})
-            return lesson
+        current = next((item for item in self.of(teacher) if item.lesson_id == read.lesson_id), None)
+        if current is not None and current.version_id == read.version_id:
+            return current
+        if replaces != (None if current is None else current.version_id):
+            raise LessonConflict("this lesson was published from somewhere else")
+        self._packages.put(read.lesson_id, read.version_id, read.payload)
+        lesson = PublishedLesson(read.lesson_id, read.title, read.version_id, self._clock())
+        self._write(teacher, {"type": PUBLISHED, **lesson.value()})
+        return lesson
 
-    def withdraw(self, teacher: str, lesson_id: str) -> bool:
-        """从老师的课里拿掉；上过的课用的是班级自己的那一版，不受影响。本来就没有是 False。"""
-        with self._lock:
-            if all(item.lesson_id != lesson_id for item in self.of(teacher)):
-                return False
-            self._write(teacher, {"type": WITHDRAWN, "lessonId": lesson_id, "withdrawnAt": self._clock()})
-            return True
+    def withdraw(self, teacher: str, lesson_id: str) -> None:
+        self._write(teacher, {"type": WITHDRAWN, "lessonId": lesson_id, "withdrawnAt": self._clock()})
 
     def _write(self, teacher: str, data: Mapping[str, object]) -> None:
         log_id = _log_id(teacher)
