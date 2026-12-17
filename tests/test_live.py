@@ -294,6 +294,25 @@ class SharedLessonTest(unittest.TestCase):
         self.assertEqual([item["title"] for item in self.call(root, "t1")[1]["lessons"]], ["汉诺塔二"])
         self.assertEqual(self.call(root, "t1", "POST", {"design": noted})[0], 400)
 
+    def test_a_teacher_withdraws_a_lesson_no_class_is_in(self) -> None:
+        root = "/api/v1/teacher/lessons/published"
+        package = {"design": DESIGN, "aids": [AID]}
+        first = self.call(root, "t1", "POST", {**package, "replaces": None})[1]["lesson"]
+        for token in ("t2", "s1"):
+            self.assertEqual(self.call(f"{root}/hanoi-eight", token, "DELETE")[0], 404)
+        run = self.call("/api/v1/teacher/lessons", "t1", "POST", {"classId": "c1", **package})[1]["lesson"]["runId"]
+        status, body = self.call(f"{root}/hanoi-eight", "t1", "DELETE")
+        self.assertEqual((status, body["error"]["code"]), (409, "lesson.in_class"), "the podium still reads its notes")
+        self.assertEqual(self.call(root, "t1")[1]["lessons"], [first])
+        self.assertEqual(self.call(f"/api/v1/teacher/lessons/{run}/end", "t1", "POST", {})[0], 200)
+
+        self.assertEqual(self.call(f"{root}/hanoi-eight", "t1", "DELETE")[0], 200)
+        self.assertEqual(self.call(root, "t1"), (200, {"lessons": []}))
+        self.assertEqual(self.call(f"{root}/hanoi-eight", "t1")[0], 404)
+        self.assertEqual(self.call(f"{root}/hanoi-eight", "t1", "DELETE")[0], 404, "once")
+        self.assertEqual(self.call(root, "t1", "POST", {**package, "replaces": None})[0], 201, "it can be published again")
+        self.assertEqual(len(self.call(root, "t1")[1]["lessons"]), 1)
+
     def test_seats_follow_the_latest_parts_whenever_they_come(self) -> None:
         run = self.open()
         early = self.stream(run, "s1")

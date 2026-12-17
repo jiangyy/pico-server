@@ -19,6 +19,7 @@ from picopg.server.live.runs import LessonError, LessonServer
 from picopg.server.playgrounds.packages import FilePackageStore
 
 PUBLISHED = "lesson.published"
+WITHDRAWN = "lesson.withdrawn"
 
 
 class LessonConflict(LessonError):
@@ -45,11 +46,15 @@ class PublishedLessons:
         self._lock = threading.Lock()
 
     def of(self, teacher: str) -> tuple[PublishedLesson, ...]:
-        """每节课最新的一版，新发布的在前。"""
+        """每节课最新的一版，新发布的在前；撤下的不在里面。"""
         found: dict[str, PublishedLesson] = {}
         for record in read_all(self._store, _log_id(teacher)):
             data = record.data
-            if not isinstance(data, Mapping) or data.get("type") != PUBLISHED:
+            if not isinstance(data, Mapping):
+                continue
+            if data.get("type") == WITHDRAWN:
+                found.pop(str(data["lessonId"]), None)
+            if data.get("type") != PUBLISHED:
                 continue
             lesson = PublishedLesson(str(data["lessonId"]), str(data["title"]), str(data["versionId"]), str(data["publishedAt"]))
             found.pop(lesson.lesson_id, None)
@@ -67,14 +72,24 @@ class PublishedLessons:
                 raise LessonConflict("this lesson was published from somewhere else")
             self._packages.put(read.lesson_id, read.version_id, read.payload)
             lesson = PublishedLesson(read.lesson_id, read.title, read.version_id, self._clock())
-            log_id = _log_id(teacher)
-            parent = self._store.head(log_id)
-            data = {"type": PUBLISHED, **lesson.value()}
-            record = ReplicatedRecord(record_id_of(log_id, parent, (), data), log_id, parent, (), data)
-            result = self._server.append_and_broadcast(log_id, parent, (record,))
-            if getattr(result, "kind", None) != "accepted":
-                raise RuntimeError(f"{log_id} changed during a locked append")
+            self._write(teacher, {"type": PUBLISHED, **lesson.value()})
             return lesson
+
+    def withdraw(self, teacher: str, lesson_id: str) -> bool:
+        """从老师的课里拿掉；上过的课用的是班级自己的那一版，不受影响。本来就没有是 False。"""
+        with self._lock:
+            if all(item.lesson_id != lesson_id for item in self.of(teacher)):
+                return False
+            self._write(teacher, {"type": WITHDRAWN, "lessonId": lesson_id, "withdrawnAt": self._clock()})
+            return True
+
+    def _write(self, teacher: str, data: Mapping[str, object]) -> None:
+        log_id = _log_id(teacher)
+        parent = self._store.head(log_id)
+        record = ReplicatedRecord(record_id_of(log_id, parent, (), data), log_id, parent, (), data)
+        result = self._server.append_and_broadcast(log_id, parent, (record,))
+        if getattr(result, "kind", None) != "accepted":
+            raise RuntimeError(f"{log_id} changed during a locked append")
 
     def read(self, teacher: str, lesson_id: str) -> bytes | None:
         lesson = next((item for item in self.of(teacher) if item.lesson_id == lesson_id), None)

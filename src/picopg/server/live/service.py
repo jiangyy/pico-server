@@ -25,6 +25,10 @@ class NotTheTeacher(LessonError):
     """在这个班里，但不是教这个班的。"""
 
 
+class LessonInClass(LessonError):
+    """正在上的课还动不得。"""
+
+
 class LiveService:
     def __init__(
         self,
@@ -107,6 +111,14 @@ class LiveService:
         if not isinstance(body, Mapping) or set(body) != {"design", "aids", "replaces"}:
             raise LessonError("body must contain design, aids and replaces")
         return self._mine(teacher).publish(teacher, body, body["replaces"])
+
+    def withdraw(self, teacher: str, lesson_id: str) -> None:
+        """正在上的先下课：讲台刷新时还要取它的讲稿。"""
+        published = self._mine(teacher)
+        if any(run.lesson is not None and run.lesson.lesson_id == lesson_id for run in self.of_teacher(teacher)):
+            raise LessonInClass("this lesson is being taught")
+        if not published.withdraw(teacher, lesson_id):
+            raise LessonNotFound("lesson not found")
 
     def published_package(self, teacher: str, lesson_id: str) -> bytes:
         package = self._mine(teacher).read(teacher, lesson_id)

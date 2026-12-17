@@ -12,7 +12,7 @@ from picopg.server.common.validation import require_non_blank_text
 from picopg.server.live.broker import MessageTooLarge, Seat, Shown
 from picopg.server.live.published import LessonConflict
 from picopg.server.live.runs import LessonError, LessonRun
-from picopg.server.live.service import LessonNotFound, LiveService, NotTheTeacher
+from picopg.server.live.service import LessonInClass, LessonNotFound, LiveService, NotTheTeacher
 from picopg.server.live.view import NotPresenting, StaleConnection, Unclaimed, ViewTooLarge
 from picopg.server.playgrounds.packages import PackageError
 from picopg.server.replication import logger
@@ -48,6 +48,8 @@ def dispatch_live(handler: PicoRequestHandler, path: str) -> bool:
         handler.error(404, "lesson.missing", "work unavailable")
     except LessonNotFound as error:
         handler.error(404, "lesson.not_found", str(error))
+    except LessonInClass as error:
+        handler.error(409, "lesson.in_class", str(error))
     except LessonConflict as error:
         handler.error(409, "lesson.conflict", str(error))
     except MessageTooLarge as error:
@@ -81,6 +83,9 @@ def _teacher(handler: PicoRequestHandler, service: LiveService, teacher: str, re
         handler.send_json(201, {"lesson": service.publish(teacher, handler.read_json()).value()})
     elif len(rest) == 2 and rest[0] == "published" and handler.command == "GET":
         _send_text(handler, service.published_package(teacher, unquote(rest[1])))
+    elif len(rest) == 2 and rest[0] == "published" and handler.command == "DELETE":
+        service.withdraw(teacher, unquote(rest[1]))
+        handler.send_json(200, {"lessonId": unquote(rest[1])})
     elif rest == [] and handler.command == "POST":
         handler.send_json(201, {"lesson": service.start(teacher, handler.read_json()).value()})
     elif len(rest) == 2 and rest[1] in ("work", "collect", "resolve") and handler.command == "POST":
