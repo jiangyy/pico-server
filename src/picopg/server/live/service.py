@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
@@ -10,9 +9,11 @@ from picopg.server.classroom.roster import TeachingDirectory
 from picopg.server.common.validation import require_non_blank_text
 from picopg.server.live.broker import Broker
 from picopg.server.live.evidence import Collections
+from picopg.server.live.package import read_package
+from picopg.server.live.published import PublishedLesson, PublishedLessons
 from picopg.server.live.runs import LessonError, LessonRef, LessonRun, LessonRuns
 from picopg.server.live.view import LessonViews
-from picopg.server.playgrounds.packages import FilePackageStore, PackageError, validate_playground_id, version_id
+from picopg.server.playgrounds.packages import FilePackageStore
 from picopg.server.playgrounds.releases import PlaygroundRelease
 
 
@@ -33,6 +34,7 @@ class LiveService:
         releases: Callable[[], Iterable[PlaygroundRelease]],
         designs: FilePackageStore | None = None,
         work: Path | None = None,
+        published: PublishedLessons | None = None,
     ) -> None:
         self.runs = runs
         self.broker = broker
@@ -40,6 +42,7 @@ class LiveService:
         self._releases = releases
         #: 上过的每一版 Lesson，按内容存：一节课从头到尾、每台设备都读同一份。
         self._designs = designs
+        self._published = published
         self.views = LessonViews()
         self.work = Collections(work) if work else None
 
@@ -65,27 +68,19 @@ class LiveService:
         return self._opened(class_id, lambda: self.runs.start(class_id, teacher, playground_id, version_id))
 
     def _start_lesson(self, teacher: str, body: Mapping[str, object]) -> LessonRun:
-        if set(body) != {"classId", "design"}:
-            raise LessonError("body must contain classId and design")
+        if set(body) - {"aids"} != {"classId", "design"}:
+            raise LessonError("body must contain classId and design, and may carry aids")
         class_id = require_non_blank_text(body["classId"], "classId", error_type=LessonError)
         if class_id not in self._taught(teacher):
             raise LessonNotFound("class is not yours")
         if self._designs is None:
             raise LessonError("this server does not keep lessons")
-        design = body["design"]
-        if not isinstance(design, Mapping) or not isinstance(design.get("slides"), list) or not design["slides"]:
-            raise LessonError("design must have slides")
+        package = read_package(body)
         # 全班都读得到这一份：老师只给自己看的不能在里面。
-        if any(not isinstance(slide, Mapping) or "notes" in slide for slide in design["slides"]):
+        if package.notes:
             raise LessonError("design must not carry speaker notes")
-        try:
-            lesson_id = validate_playground_id(design.get("id"))
-        except PackageError as error:
-            raise LessonError("design id must be a lowercase slug") from error
-        title = require_non_blank_text(design.get("title"), "design.title", error_type=LessonError)
-        payload = json.dumps(design, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")).encode()
-        lesson = LessonRef(lesson_id, title, version_id(payload))
-        self._designs.put(lesson.lesson_id, lesson.version_id, payload)
+        self._designs.put(package.lesson_id, package.version_id, package.payload)
+        lesson = LessonRef(package.lesson_id, package.title, package.version_id)
         return self._opened(class_id, lambda: self.runs.start_lesson(class_id, teacher, lesson))
 
     def _opened(self, class_id: str, start: Callable[[], LessonRun]) -> LessonRun:
@@ -104,6 +99,26 @@ class LiveService:
         if run.lesson is None or self._designs is None:
             raise LessonNotFound("this class has no shared lesson")
         return self._designs.read(run.lesson.lesson_id, run.lesson.version_id)
+
+    def published(self, teacher: str) -> tuple[PublishedLesson, ...]:
+        return self._mine(teacher).of(teacher)
+
+    def publish(self, teacher: str, body: object) -> PublishedLesson:
+        if not isinstance(body, Mapping) or set(body) != {"design", "aids", "replaces"}:
+            raise LessonError("body must contain design, aids and replaces")
+        return self._mine(teacher).publish(teacher, body, body["replaces"])
+
+    def published_package(self, teacher: str, lesson_id: str) -> bytes:
+        package = self._mine(teacher).read(teacher, lesson_id)
+        if package is None:
+            raise LessonNotFound("lesson not found")
+        return package
+
+    def _mine(self, teacher: str) -> PublishedLessons:
+        """教着班的人才有自己的课；学生不知道有这回事。"""
+        if self._published is None or not self._taught(teacher):
+            raise LessonNotFound("no lessons here")
+        return self._published
 
     def presenting(self, principal: str, run_id: str) -> LessonRun:
         """讲这节课的人；在这个班里的学生是 NotTheTeacher，别的人连有这节课都不知道。"""

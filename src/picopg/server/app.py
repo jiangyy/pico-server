@@ -34,6 +34,7 @@ from picopg.server.lessons import LessonIndex
 from picopg.server.lessons.http import dispatch_lessons
 from picopg.server.live.broker import Broker
 from picopg.server.live.http import dispatch_live
+from picopg.server.live.published import PublishedLessons
 from picopg.server.live.runs import LessonRuns
 from picopg.server.live.service import LiveService
 from picopg.server.drafts.worker import DraftRequestConsumer, draft_request_logs, is_draft_request_log
@@ -172,9 +173,10 @@ class PicoPGHttpServer(ReplicaHttpServer):
         )
         self.assignments = AssignmentService(self, self.class_rosters.directory, self.playgrounds.catalog)
         # 课堂的在线状态、消息与此刻给全班看的样子只在内存里：实时上课要求 picopg 单进程运行。
+        lesson_packages = FilePackageStore(package_root.parent / "lessons")
         self.live = LiveService(
             LessonRuns(self), Broker(), self.class_rosters.directory, self.playgrounds.catalog,
-            FilePackageStore(package_root.parent / "lessons"), package_root.parent / "lesson-work",
+            lesson_packages, package_root.parent / "lesson-work", PublishedLessons(self, lesson_packages),
         )
         worker_bindings = dict(self.bindings)
         request_logs = tuple(

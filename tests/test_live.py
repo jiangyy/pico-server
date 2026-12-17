@@ -185,6 +185,8 @@ class LiveLessonTest(unittest.TestCase):
 
 DESIGN = {"schemaVersion": 3, "id": "hanoi-eight", "title": "汉诺塔", "slides": [{"id": "tool", "title": "塔", "objects": [], "beats": []}]}
 
+AID = {"type": "aid.0123456789abcdef01234567", "title": "面积", "description": "拖动边长", "model": {"fields": [], "source": "({})"}, "view": {"source": "({})"}}
+
 
 class SharedLessonTest(unittest.TestCase):
     """全班看同一份 Lesson：同一版、只有老师能写、晚来和重连的拿到此刻的样子。"""
@@ -257,6 +259,40 @@ class SharedLessonTest(unittest.TestCase):
         self.assertEqual(self.call("/api/v1/teacher/lessons", "t2", "POST", {"classId": "c1", "design": DESIGN})[0], 404)
         self.assertEqual(self.call("/api/v1/teacher/lessons", "s1", "POST", {"classId": "c1", "design": DESIGN})[0], 404)
         self.assertEqual(self.call("/api/v1/live", "s1")[1], {"lessons": []})
+
+    def test_a_lesson_carries_its_generated_aids_to_every_device(self) -> None:
+        status, body = self.call("/api/v1/teacher/lessons", "t1", "POST", {"classId": "c1", "design": DESIGN, "aids": [AID]})
+        self.assertEqual(status, 201, body)
+        run = body["lesson"]["runId"]
+        for token in ("t1", "s1"):
+            self.assertEqual(self.call(f"/api/v1/live/{run}/design", token), (200, {"design": DESIGN, "aids": [AID]}))
+        for aids in ([{**AID, "extra": 1}], [{**AID, "type": "hanoi.tower"}], [AID, AID], {}, [1]):
+            self.assertEqual(self.call("/api/v1/teacher/lessons", "t1", "POST", {"classId": "c1", "design": DESIGN, "aids": aids})[0], 400, aids)
+
+    def test_a_teacher_publishes_and_gets_back_the_whole_lesson(self) -> None:
+        root = "/api/v1/teacher/lessons/published"
+        noted = {**DESIGN, "slides": [{**DESIGN["slides"][0], "notes": "先问再讲"}]}
+        self.assertEqual(self.call(root, "t1"), (200, {"lessons": []}))
+        status, body = self.call(root, "t1", "POST", {"design": noted, "aids": [AID], "replaces": None})
+        self.assertEqual(status, 201, body)
+        first = body["lesson"]
+        self.assertEqual(self.call(root, "t1")[1]["lessons"], [first])
+        self.assertEqual(self.call(f"{root}/hanoi-eight", "t1"), (200, {"design": noted, "aids": [AID]}))
+        self.assertEqual(self.call(f"{root}/other", "t1")[0], 404)
+
+        self.assertEqual(self.call(root, "t2"), (200, {"lessons": []}), "another teacher has their own")
+        self.assertEqual(self.call(f"{root}/hanoi-eight", "t2")[0], 404)
+        for path in (root, f"{root}/hanoi-eight"):
+            self.assertEqual(self.call(path, "s1")[0], 404, "the notes are in there")
+
+        again = {"design": noted, "aids": [AID], "replaces": None}
+        self.assertEqual(self.call(root, "t1", "POST", again)[1]["lesson"], first, "the same version is published once")
+        changed = {"design": {**noted, "title": "汉诺塔二"}, "aids": []}
+        self.assertEqual(self.call(root, "t1", "POST", {**changed, "replaces": None})[0], 409, "not over a version the teacher has not seen")
+        status, body = self.call(root, "t1", "POST", {**changed, "replaces": first["versionId"]})
+        self.assertEqual(status, 201, body)
+        self.assertEqual([item["title"] for item in self.call(root, "t1")[1]["lessons"]], ["汉诺塔二"])
+        self.assertEqual(self.call(root, "t1", "POST", {"design": noted})[0], 400)
 
     def test_seats_follow_the_latest_parts_whenever_they_come(self) -> None:
         run = self.open()
