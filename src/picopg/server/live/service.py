@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from picopg.server.common.validation import require_non_blank_text
 from picopg.server.live.broker import Broker
 from picopg.server.live.evidence import Collections
 from picopg.server.live.package import read_package
-from picopg.server.live.published import PublishedLesson, PublishedLessons
+from picopg.server.live.published import LessonConflict, PublishedLesson, PublishedLessons
 from picopg.server.live.runs import LessonError, LessonRef, LessonRun, LessonRuns
 from picopg.server.live.view import LessonViews
 from picopg.server.playgrounds.packages import FilePackageStore
@@ -40,6 +41,7 @@ class LiveService:
         work: Path | None = None,
         published: PublishedLessons | None = None,
     ) -> None:
+        self._lifecycle = threading.Lock()
         self.runs = runs
         self.broker = broker
         self._directory = directory
@@ -51,7 +53,11 @@ class LiveService:
         self.work = Collections(work) if work else None
 
     def start(self, teacher: str, body: object) -> LessonRun:
-        if isinstance(body, Mapping) and "design" in body:
+        with self._lifecycle:
+            return self._start(teacher, body)
+
+    def _start(self, teacher: str, body: object) -> LessonRun:
+        if isinstance(body, Mapping) and ("design" in body or "privateDesign" in body):
             return self._start_lesson(teacher, body)
         if not isinstance(body, Mapping) or not set(body) <= {"classId", "playgroundId", "versionId"} or not {"classId", "playgroundId"} <= set(body):
             raise LessonError("body must contain classId and playgroundId")
@@ -72,20 +78,35 @@ class LiveService:
         return self._opened(class_id, lambda: self.runs.start(class_id, teacher, playground_id, version_id))
 
     def _start_lesson(self, teacher: str, body: Mapping[str, object]) -> LessonRun:
-        if set(body) - {"aids"} != {"classId", "design"}:
-            raise LessonError("body must contain classId and design, and may carry aids")
         class_id = require_non_blank_text(body["classId"], "classId", error_type=LessonError)
         if class_id not in self._taught(teacher):
             raise LessonNotFound("class is not yours")
         if self._designs is None:
             raise LessonError("this server does not keep lessons")
+        private_version = None
+        if "privateDesign" in body:
+            design = body["privateDesign"]
+            if set(body) != {"classId", "privateDesign", "aids", "published"} or not isinstance(design, Mapping) or not isinstance(body["published"], bool):
+                raise LessonError("invalid private lesson")
+            private = read_package({"design": design, "aids": body["aids"]})
+            if body["published"] and not any(
+                item.lesson_id == private.lesson_id and item.version_id == private.version_id
+                for item in self.published(teacher)
+            ):
+                raise LessonConflict("published lesson changed")
+            private_version = private.version_id
+            self._designs.put(private.lesson_id, private_version, private.payload)
+            slides = [{k: v for k, v in slide.items() if k != "notes"} for slide in design["slides"]]
+            body = {"design": {**design, "slides": slides}, "aids": body["aids"]}
+        elif set(body) - {"aids"} != {"classId", "design"}:
+            raise LessonError("body must contain classId and design, and may carry aids")
         package = read_package(body)
         # 全班都读得到这一份：老师只给自己看的不能在里面。
         if package.notes:
             raise LessonError("design must not carry speaker notes")
         self._designs.put(package.lesson_id, package.version_id, package.payload)
         lesson = LessonRef(package.lesson_id, package.title, package.version_id)
-        return self._opened(class_id, lambda: self.runs.start_lesson(class_id, teacher, lesson))
+        return self._opened(class_id, lambda: self.runs.start_lesson(class_id, teacher, lesson, private_version))
 
     def _opened(self, class_id: str, start: Callable[[], LessonRun]) -> LessonRun:
         """新的一节开了，原来那节的每一路流也要收到下课。"""
@@ -104,13 +125,20 @@ class LiveService:
             raise LessonNotFound("this class has no shared lesson")
         return self._designs.read(run.lesson.lesson_id, run.lesson.version_id)
 
+    def teacher_design(self, teacher: str, run_id: str) -> bytes:
+        run = self.presenting(teacher, run_id)
+        if run.teacher == teacher and run.lesson and run.private_version and self._designs:
+            return self._designs.read(run.lesson.lesson_id, run.private_version)
+        return self.design(run)
+
     def published(self, teacher: str) -> tuple[PublishedLesson, ...]:
         return self._mine(teacher).of(teacher)
 
     def publish(self, teacher: str, body: object) -> PublishedLesson:
         if not isinstance(body, Mapping) or set(body) != {"design", "aids", "replaces"}:
             raise LessonError("body must contain design, aids and replaces")
-        return self._mine(teacher).publish(teacher, body, body["replaces"])
+        with self._lifecycle:
+            return self._mine(teacher).publish(teacher, body, body["replaces"])
 
     def withdraw(self, teacher: str, lesson_id: str) -> None:
         """正在上的先下课：讲台刷新时还要取它的讲稿。"""
@@ -144,10 +172,11 @@ class LiveService:
         return run
 
     def end(self, teacher: str, run_id: str) -> LessonRun:
-        run = self.teaching(teacher, run_id)
-        ended = self.runs.end(run)
-        self._closed(run_id)
-        return ended
+        with self._lifecycle:
+            run = self.teaching(teacher, run_id)
+            ended = self.runs.end(run)
+            self._closed(run_id)
+            return ended
 
     def history(self, teacher: str) -> list[dict]:
         classes = self._taught(teacher)

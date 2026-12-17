@@ -75,6 +75,8 @@ def _teacher(handler: PicoRequestHandler, service: LiveService, teacher: str, re
             {**run.value(), "seats": [seat.value() for seat in service.broker.seats(run.run_id)]}
             for run in service.of_teacher(teacher)
         ]}, (("Cache-Control", "no-store"),))
+    elif len(rest) == 2 and rest[1] == "design" and rest[0] != "published" and handler.command == "GET":
+        _send_text(handler, service.teacher_design(teacher, unquote(rest[0])))
     elif rest == ["work"] and handler.command == "GET":
         handler.send_json(200, {"lessons": service.history(teacher)}, (("Cache-Control", "no-store"),))
     elif rest == ["published"] and handler.command == "GET":

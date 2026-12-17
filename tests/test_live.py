@@ -294,6 +294,28 @@ class SharedLessonTest(unittest.TestCase):
         self.assertEqual([item["title"] for item in self.call(root, "t1")[1]["lessons"]], ["汉诺塔二"])
         self.assertEqual(self.call(root, "t1", "POST", {"design": noted})[0], 400)
 
+    def test_resume_uses_the_teachers_original_package_even_after_a_notes_only_edit(self) -> None:
+        root = "/api/v1/teacher/lessons"
+        original = {**DESIGN, "slides": [{**DESIGN["slides"][0], "notes": "A"}]}
+        package = {"design": original, "aids": [AID]}
+        first = self.call(root + "/published", "t1", "POST", {**package, "replaces": None})[1]["lesson"]
+        start = {"classId": "c1", "privateDesign": original, "aids": [AID], "published": True}
+        run = self.call(root, "t1", "POST", start)[1]["lesson"]["runId"]
+        for notes, aids in (("B", [AID]), ("C", [])):
+            changed = {**DESIGN, "slides": [{**DESIGN["slides"][0], "notes": notes}]}
+            first = self.call(root + "/published", "t1", "POST", {
+                "design": changed, "aids": aids, "replaces": first["versionId"],
+            })[1]["lesson"]
+            self.assertEqual(self.call(root, "t1", "POST", start)[0], 409)
+            self.claim(run)
+            self.assertEqual(self.call(f"{root}/{run}/design", "t1"), (200, package))
+            self.assertEqual(self.call(f"/api/v1/live/{run}/design", "s1"), (200, {**package, "design": DESIGN}))
+            for token in ("s1", "t2"):
+                self.assertIn(self.call(f"{root}/{run}/design", token)[0], (403, 404))
+        legacy = self.open()
+        self.assertEqual(self.call(f"{root}/{legacy}/design", "t1"), (200, DESIGN))
+        self.assertEqual(self.call(f"{root}/{run}/design", "t1")[0], 404)
+
     def test_a_teacher_withdraws_a_lesson_no_class_is_in(self) -> None:
         root = "/api/v1/teacher/lessons/published"
         package = {"design": DESIGN, "aids": [AID]}

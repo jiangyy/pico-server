@@ -46,6 +46,7 @@ class LessonRun:
     started_at: str
     ended_at: str | None = None
     lesson: LessonRef | None = None
+    private_version: str | None = None
 
     def value(self) -> dict[str, object]:
         return {
@@ -79,8 +80,11 @@ class LessonRuns:
         require_non_blank_text(version_id, "versionId", error_type=LessonError)
         return self._start(class_id, teacher, {"playgroundId": playground_id, "versionId": version_id})
 
-    def start_lesson(self, class_id: str, teacher: str, lesson: LessonRef) -> LessonRun:
-        return self._start(class_id, teacher, {"lesson": lesson.value()})
+    def start_lesson(self, class_id: str, teacher: str, lesson: LessonRef, private_version: str | None = None) -> LessonRun:
+        taught: dict[str, object] = {"lesson": lesson.value()}
+        if private_version is not None:
+            taught["privateVersion"] = private_version
+        return self._start(class_id, teacher, taught)
 
     def _start(self, class_id: str, teacher: str, taught: Mapping[str, object]) -> LessonRun:
         """一个班同一时间只上一节课：还开着的那节先结束。"""
@@ -147,6 +151,9 @@ class LessonRuns:
                     None if raw_version is None else require_non_blank_text(raw_version, "versionId", error_type=LessonError),
                     require_non_blank_text(data.get("startedAt"), "startedAt", error_type=LessonError),
                     lesson=lesson,
+                    private_version=None if "privateVersion" not in data else require_non_blank_text(
+                        data["privateVersion"], "privateVersion", error_type=LessonError
+                    ),
                 )
             elif data.get("type") == ENDED and run_id in runs:
                 runs[run_id] = replace(runs[run_id], ended_at=require_non_blank_text(
