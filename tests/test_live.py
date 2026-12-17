@@ -410,7 +410,7 @@ class SharedLessonTest(unittest.TestCase):
         run = self.open()
         a, b = Seat("s1", "laptop"), Seat("s1", "phone")
         public = dict(id="base", revision="r1", mode="open", allowed=["move"])
-        private = dict(id="new", revision="r2", mode="paused", hint="Only laptop")
+        private = dict(id="new", revision="r2", mode="paused", hint="Only laptop", ink=[[[0.2, 0.3], [0.4, 0.5]]])
         grant = dict(public, devices={'["s1","laptop"]': private})
         first = self.claim(run)["presenter"]
         self.write(run, first, 1, {"place":{"slide":"here"}, "exploration":{"scope":grant}})

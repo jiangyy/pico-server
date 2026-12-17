@@ -126,7 +126,7 @@ def for_seat(grants: Mapping[str, dict], seat: Seat) -> dict[str, dict]:
         override = devices.get(key) if isinstance(devices, dict) else None
         own[name] = {field_name: value for field_name, value in grant.items() if field_name != "devices"}
         if isinstance(override, dict):
-            own[name].update({field_name: override[field_name] for field_name in ("id", "mode", "revision", "hint") if field_name in override})
+            own[name].update({field_name: override[field_name] for field_name in ("id", "mode", "revision", "hint", "ink") if field_name in override})
     return own
 
 
