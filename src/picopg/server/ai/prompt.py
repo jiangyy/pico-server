@@ -44,7 +44,22 @@ def _in(course: Course | None, value: object) -> dict[str, object]:
     return {"playgroundId": course.playground_id, "versionId": course.version_id, **value}  # type: ignore[union-attr]
 
 
+def _program_input(course: Course | None, value: object) -> str:
+    if course is not None or not isinstance(value, str) or not 1 <= len(value) <= 4096:
+        raise ValueError("python.ask requires a short question and null course")
+    return value
+
+
 ANSWERS: dict[str, Prompt] = {
+    "python.ask": Prompt(
+        "course_agent", course=False, parse=_program_input,
+        run=lambda agent, _course, question, _learner: {
+            "text": agent.model.answer([  # type: ignore[attr-defined]
+                {"role": "system", "content": "请用适合小学生的语言简短、安全地回答问题。"},
+                {"role": "user", "content": question},
+            ], thinking="off")
+        },
+    ),
     "coach.hint": Prompt(
         "course_hint", process=True,
         parse=lambda course, value: hint_request(_in(course, value))[2:],

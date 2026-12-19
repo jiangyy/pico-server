@@ -37,7 +37,7 @@ class FakeHint:
 
 class RequestTest(unittest.TestCase):
     def test_every_prompt_is_named_by_its_teacher_and_purpose(self) -> None:
-        self.assertEqual((sorted(ANSWERS), sorted(TURNS)), (["coach.debrief", "coach.diagnose", "coach.follow", "coach.hint"], ["coach.agent", "course.agent", "pico.tutor"]))
+        self.assertEqual((sorted(ANSWERS), sorted(TURNS)), (["coach.debrief", "coach.diagnose", "coach.follow", "coach.hint", "python.ask"], ["coach.agent", "course.agent", "pico.tutor"]))
 
     def test_the_envelope_and_the_input_are_both_checked(self) -> None:
         name, _, course, parsed = ai_request(ANSWERS, {"prompt": "coach.follow", "course": COURSE, "input": {"reference": None, "thread": THREAD}})
@@ -90,6 +90,15 @@ class RouteTest(unittest.TestCase):
             return response.status, response.read().decode()
         finally:
             connection.close()
+
+    def test_program_uses_foreground_answer_and_cannot_select_assignment_scope(self):
+        request = {"prompt": "python.ask", "course": None, "input": "南京"}
+        self.assertEqual(self.post(request, token="wrong")[0], 401)
+        self.assertEqual(self.post(dict(request, course=COURSE))[0], 400)
+        self.assertEqual(self.post(dict(request, input="x"*4097))[0], 400)
+        status, body = self.post(request)
+        self.assertEqual((status, json.loads(body)), (200, {"value": {"text": "好"}}))
+        self.assertEqual(self.dsh.asked[0][1]["messages"], [{"role": "user", "content": "南京"}])
 
     def test_a_written_answer_comes_back_as_the_value(self) -> None:
         status, body = self.post({"prompt": "coach.follow", "course": COURSE, "input": {"reference": None, "thread": THREAD}})
