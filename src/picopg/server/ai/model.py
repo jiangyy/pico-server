@@ -133,6 +133,27 @@ class DshModel:
         except OSError as error:
             raise CourseAiError("model request failed") from error
 
+    def media(self, task: dict[str, object]) -> dict[str, object]:
+        if _gone():
+            raise ClientGone()
+        self._charge()
+        try:
+            with self._post("/media", task, ANSWER_SECONDS) as response:
+                reply = json.loads(response.read(4_100_000))
+            if not isinstance(reply, dict):
+                raise ValueError("bad response")
+        except Exception as error:
+            raise CourseAiError("media service unavailable") from error
+        if reply.get("unsupported") is True:
+            return {"unsupported": True}
+        tokens = reply.get("tokens")
+        self._spend(tokens if is_int(tokens) and tokens > 0 else max(1, len(str(task["prompt"])) // 3))
+        field = "text" if task["operation"] == "describe" else "data"
+        value = reply.get(field)
+        if not isinstance(value, str) or not value.strip() or len(value) > (4096 if field == "text" else 4_000_000):
+            raise CourseAiError("invalid media response")
+        return {field: value}
+
     def _post(self, path: str, value: dict[str, object], timeout: float):  # type: ignore[no-untyped-def]
         body = json.dumps(value, ensure_ascii=False).encode("utf-8")
         return urlopen(Request(self.url + path, body, {"Content-Type": "application/json"}, method="POST"), timeout=timeout)

@@ -50,7 +50,26 @@ def _program_input(course: Course | None, value: object) -> str:
     return value
 
 
+def _media_input(course: Course | None, value: object) -> dict[str, object]:
+    if not isinstance(value, dict) or value.get("operation") not in ("describe", "draw", "speak"):
+        raise ValueError("invalid media operation")
+    _program_input(course, value.get("prompt"))
+    if value["operation"] == "describe":
+        image = value.get("image")
+        if not isinstance(image, str) or len(image) > 2_000_000 or not re.fullmatch(r"data:image/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}", image):
+            raise ValueError("expected a small PNG")
+        if set(value) != {"operation", "prompt", "image"}:
+            raise ValueError("unexpected image fields")
+    elif set(value) != {"operation", "prompt"}:
+        raise ValueError("unexpected media fields")
+    return value
+
+
 ANSWERS: dict[str, Prompt] = {
+    "python.media": Prompt(
+        "course_agent", course=False, parse=_media_input,
+        run=lambda agent, _course, task, _learner: agent.model.media(task),  # type: ignore[attr-defined]
+    ),
     "python.ask": Prompt(
         "course_agent", course=False, parse=_program_input,
         run=lambda agent, _course, question, _learner: {
