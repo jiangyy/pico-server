@@ -98,7 +98,8 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(self.post(dict(request, input="x"*4097))[0], 400)
         status, body = self.post(request)
         self.assertEqual((status, json.loads(body)), (200, {"value": {"text": "好"}}))
-        self.assertEqual(self.dsh.asked[0][1]["messages"], [{"role": "user", "content": "南京"}])
+        path, task = self.dsh.asked[0]
+        self.assertEqual((path, task["messages"]), ("/ask", [{"role": "user", "content": "南京"}]))
 
     def test_media_uses_the_same_access_and_budget_as_text(self):
         task = {"operation": "draw", "prompt": "sun"}

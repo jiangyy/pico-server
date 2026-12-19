@@ -73,10 +73,10 @@ ANSWERS: dict[str, Prompt] = {
     "python.ask": Prompt(
         "course_agent", course=False, parse=_program_input,
         run=lambda agent, _course, question, _learner: {
-            "text": agent.model.answer([  # type: ignore[attr-defined]
+            "text": agent.model.ask([  # type: ignore[attr-defined]
                 {"role": "system", "content": "请用适合小学生的语言简短、安全地回答问题。"},
                 {"role": "user", "content": question},
-            ], thinking="off")
+            ])
         },
     ),
     "coach.hint": Prompt(

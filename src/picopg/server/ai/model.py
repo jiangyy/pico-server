@@ -72,13 +72,20 @@ class DshModel:
         self.answered: str | None = None
 
     def answer(self, messages: list[dict[str, object]], *, thinking: Thinking) -> str:
+        return self._answer("/answer", messages, thinking)
+
+    def ask(self, messages: list[dict[str, object]]) -> str:
+        """学生程序的一问一答：用哪个模型由 DSH 服务另定。"""
+        return self._answer("/ask", messages, "off")
+
+    def _answer(self, path: str, messages: list[dict[str, object]], thinking: Thinking) -> str:
         if _gone():
             raise ClientGone()
         self._charge()
         system, *rest = messages
         task = {"system": system["content"], "messages": rest, "thinking": thinking}
         try:
-            with self._post("/answer", task, ANSWER_SECONDS) as response:
+            with self._post(path, task, ANSWER_SECONDS) as response:
                 reply = json.loads(response.read())
             text, tokens = reply["text"], reply["tokens"]
             self.answered = reply["model"]
