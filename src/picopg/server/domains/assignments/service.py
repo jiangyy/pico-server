@@ -24,7 +24,7 @@ from picopg.server.domains.assignments.protocol import (
 )
 from picopg.server.domains.classroom.roster import TeachingDirectory
 from picopg.server.domains.content.releases import PlaygroundRelease
-from picopg.server.platform.persistence.appender import AppendServer, append_locked
+from picopg.server.platform.persistence.writer import LogWriter
 from picopg.server.platform.persistence.projector import LogCursorProjector
 from picopg.server.platform.validation import require_non_blank_text
 
@@ -48,13 +48,13 @@ class AssignmentConflict(AssignmentError):
 class AssignmentService:
     def __init__(
         self,
-        server: AppendServer,
+        log: LogWriter,
         directory: Callable[[], TeachingDirectory],
         releases: Callable[[], Iterable[PlaygroundRelease]],
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ) -> None:
-        self._server = server
-        self._store = server.store
+        self._log = log
+        self._store = log.store
         self._directory = directory
         self._releases = releases
         self._clock = clock
@@ -179,13 +179,13 @@ class AssignmentService:
                 ):
                     raise AssignmentConflict(f"“{other.title}” is still open for this course")
             log_id = class_assignments_log_id(revision.class_id)
-            record = append_locked(self._server, log_id, published_data(revision))
+            record = self._log.add(log_id, published_data(revision))
             published = decode_published(record, revision.class_id)
             self._revisions[published.assignment_id] = published
             self._projector.advance(log_id, record.position)
             # Feed 是投影：班级 Log 已经是事实，Feed 写到一半也能从它重建。
             for student in published.assignees:
-                append_locked(self._server, feed_log_id(student), assigned_data(published))
+                self._log.add(feed_log_id(student), assigned_data(published))
             return published
 
 

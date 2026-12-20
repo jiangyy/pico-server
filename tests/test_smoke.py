@@ -91,7 +91,7 @@ class SmokeTest(unittest.TestCase):
 
             server, thread, base_url = _start(data, repository)
             try:
-                published = server.playgrounds.publish(
+                published = server.services.playgrounds.publish(
                     "smoke", None, "application/zip", _package()
                 )
                 assert published.status == "accepted"

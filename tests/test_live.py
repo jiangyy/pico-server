@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import queue
 import tempfile
@@ -83,9 +84,9 @@ class LiveLessonTest(unittest.TestCase):
                 PrincipalSession.create("s2", "phone", "s2", {}, ("submissions",)),
             )
             server = PicoPGHttpServer(("127.0.0.1", 0), store, "op", root / "packages", principal_sessions=sessions)
-            live = server.live
-            server.live = LiveService(live.runs, live.broker, server.class_rosters.directory, lambda: RELEASES)
-            server.mount()
+            live = server.services.live
+            live = LiveService(live.runs, live.broker, server.services.class_rosters.directory, lambda: RELEASES)
+            server.mount(replace(server.services, live=live))
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             host, port = server.server_address
@@ -160,13 +161,13 @@ class LiveLessonTest(unittest.TestCase):
             sessions = (PrincipalSession.create("t1", "web", "t1", {}, ()), PrincipalSession.create("s1", "d", "s1", {}, ()))
             server = PicoPGHttpServer(("127.0.0.1", 0), store, "op", root / "packages", principal_sessions=sessions)
             try:
-                server.class_rosters.replace("c1", ["t1"], ["s1"])
-                service = LiveService(server.live.runs, server.live.broker, server.class_rosters.directory, lambda: RELEASES)
+                server.services.class_rosters.replace("c1", ["t1"], ["s1"])
+                service = LiveService(server.services.live.runs, server.services.live.broker, server.services.class_rosters.directory, lambda: RELEASES)
                 first = service.start("t1", {"classId": "c1", "playgroundId": "hanoi"})
                 second = service.start("t1", {"classId": "c1", "playgroundId": "hanoi"})
                 self.assertEqual(second.version_id, "v1")
                 self.assertEqual([run.run_id for run in service.of_teacher("t1")], [second.run_id])
-                self.assertIsNotNone(server.live.runs.get(first.run_id).ended_at)
+                self.assertIsNotNone(server.services.live.runs.get(first.run_id).ended_at)
                 reads = 0
                 real_read = store.read
 
@@ -207,8 +208,8 @@ class SharedLessonTest(unittest.TestCase):
         host, port = self.server.server_address
         self.base = f"http://{host}:{port}"
         self.streams: list[_Stream] = []
-        self.server.class_rosters.replace("c1", ["t1"], ["s1", "s2"])
-        self.server.class_rosters.replace("c2", ["t2"], ["s3"])
+        self.server.services.class_rosters.replace("c1", ["t1"], ["s1", "s2"])
+        self.server.services.class_rosters.replace("c2", ["t2"], ["s3"])
 
     def tearDown(self) -> None:
         live_api.HEARTBEAT_SECONDS = self.heartbeat
@@ -236,7 +237,7 @@ class SharedLessonTest(unittest.TestCase):
         return body
 
     def mark(self, run: str, version: int) -> str:
-        return self.server.live.views.mark(run, version)
+        return self.server.services.live.views.mark(run, version)
 
     def write(self, run: str, presenter: str, seq: int, parts: dict, token: str = "t1"):
         return self.call(f"/api/v1/live/{run}/view", token, "POST", {"presenter": presenter, "seq": seq, "parts": parts})
@@ -304,7 +305,7 @@ class SharedLessonTest(unittest.TestCase):
         self.assertEqual(self.call(root, "t1", "POST", {"privateDesign": original})[0], 400)
         start = {"classId": "c1", "privateDesign": original, "aids": [AID], "published": True}
         run = self.call(root, "t1", "POST", start)[1]["lesson"]["runId"]
-        replay = type(self.server.live.runs)(self.server)
+        replay = type(self.server.services.live.runs)(self.server.log)
         self.assertEqual(replay.get(run).private_version, first["versionId"])
         self.assertNotIn("privateVersion", self.call("/api/v1/live", "s1")[1]["lessons"][0])
         for notes, aids in (("B", [AID]), ("C", [])):
@@ -432,7 +433,7 @@ class SharedLessonTest(unittest.TestCase):
     def test_showcase_blocks_personal_reports_and_collection_until_ended(self) -> None:
         from picopg.server.domains.live.broker import Seat
         from picopg.server.domains.live.runs import LessonError
-        views = self.server.live.views
+        views = self.server.services.live.views
         run = self.open()
         seat = Seat("s1", "laptop")
         token = self.claim(run)["presenter"]
@@ -471,7 +472,7 @@ class SharedLessonTest(unittest.TestCase):
     def test_device_control_is_private_and_survives_takeover(self) -> None:
         from picopg.server.domains.live.broker import Seat
         from picopg.server.domains.live.runs import LessonError
-        views = self.server.live.views
+        views = self.server.services.live.views
         run = self.open()
         a, b = Seat("s1", "laptop"), Seat("s1", "phone")
         public = dict(id="base", revision="r1", mode="open", allowed=["move"])
@@ -494,7 +495,7 @@ class SharedLessonTest(unittest.TestCase):
     def test_reports_are_isolated_per_replica(self) -> None:
         from picopg.server.domains.live.broker import Seat
         from picopg.server.domains.live.stage import StaleConnection
-        views = self.server.live.views
+        views = self.server.services.live.views
         run = self.open()
         a, b = Seat("s1", "laptop"), Seat("s1", "phone")
         views.write(run, views.claim(run), 1, {"place": {"slide": "here"}})
@@ -567,7 +568,7 @@ class SharedLessonTest(unittest.TestCase):
         """一个开放了的实验和几台设备；answer 让一台设备照收到的要求交出一份。"""
         from picopg.server.domains.live.broker import Seat
         run = self.open()
-        views = self.server.live.views
+        views = self.server.services.live.views
         presenter = self.claim(run)["presenter"]
         grant = dict(id="g", mode="open", allowed=["move"])
         self.write(run, presenter, 1, {"place": {"slide": "p"}, "exploration": {"scope": grant}, "p/other/v": "background"})
@@ -595,7 +596,7 @@ class SharedLessonTest(unittest.TestCase):
         from picopg.server.domains.live.evidence import Collections
         from picopg.server.domains.live.runs import LessonError
         run, views, _, _, seats, report, asked = self.collecting(6)
-        lesson = self.server.live.runs.get(run)
+        lesson = self.server.services.live.runs.get(run)
         views.observe(run, tuple(seats), 0, None)
         for seat in seats:
             report(seat, changes={"scope": {"p/item/value": "stale"}})
@@ -623,8 +624,8 @@ class SharedLessonTest(unittest.TestCase):
     def test_work_collected_before_entries_had_their_own_background_still_opens(self) -> None:
         from picopg.server.domains.live.evidence import Collections
         run = self.open()
-        lesson = self.server.live.runs.get(run)
-        work = self.server.live.work
+        lesson = self.server.services.live.runs.get(run)
+        work = self.server.services.live.work
         assert work is not None
         states = {"scope": {"id": "g", "revision": "r", "phase": "paused", "allowed": []}}
         shared = {"place": {"slide": "p"}, "p/other/v": "shared"}
@@ -744,14 +745,14 @@ class SharedLessonTest(unittest.TestCase):
 
     def test_the_log_remembers_the_lesson_across_a_restart(self) -> None:
         run = self.open()
-        again = type(self.server.live.runs)(self.server)
-        self.assertEqual(again.get(run).value(), self.server.live.runs.get(run).value())
+        again = type(self.server.services.live.runs)(self.server.log)
+        self.assertEqual(again.get(run).value(), self.server.services.live.runs.get(run).value())
 
     def test_looking_up_a_known_run_only_checks_its_own_class_log(self) -> None:
         first = self.open()
         other = self.call("/api/v1/teacher/lessons", "t2", "POST", {"classId": "c2", "design": DESIGN})[1]["lesson"]["runId"]
         self.assertNotEqual(first, other)
-        store = self.server.store
+        store = self.server.log.store
         log_id_scans = 0
         touched_logs: list[str] = []
         real_log_ids = store.log_ids
@@ -769,7 +770,7 @@ class SharedLessonTest(unittest.TestCase):
         store.log_ids = counted_log_ids  # type: ignore[method-assign]
         store.read = counted_read  # type: ignore[method-assign]
         try:
-            found = self.server.live.runs.get(first)
+            found = self.server.services.live.runs.get(first)
             self.assertIsNotNone(found)
             self.assertEqual(log_id_scans, 0, "known run_id lookup must not scan all store log_ids")
             self.assertEqual(touched_logs, ["class/c1/lessons"])

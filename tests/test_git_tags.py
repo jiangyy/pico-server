@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from picopg.server.platform.persistence.writer import LogWriter
 from picopg.server.domains.submissions.git_tags import GitSubmissionTagWriter
 
 
@@ -68,7 +69,7 @@ class SubmissionConsumerIsolationTest(unittest.TestCase):
                 logs.append(log)
             from picopg.server.platform.workers import Retry
             tags = FailingFirstTags()
-            consumer = SubmissionRequestConsumer(store, tuple(logs), tags)
+            consumer = SubmissionRequestConsumer(LogWriter(store), tuple(logs), tags)
             now = [0.0]
             consumer._retry = Retry(clock=lambda: now[0])
             self.assertEqual(consumer.run_once(), 1)

@@ -48,15 +48,15 @@ class EventStreamTest(unittest.TestCase):
                 assert events.status == 200
                 assert events.readline() == b": connected\n"
                 for _ in range(50):
-                    if server._subscribers:
+                    if server.broadcaster.subscribers:
                         break
                     time.sleep(0.01)
-                [subscriber] = server._subscribers
+                [subscriber] = server.broadcaster.subscribers
                 subscriber.overflowed.set()
-                server.broadcast(PLAYGROUND_RELEASES_LOG_ID, None)
+                server.broadcaster.broadcast(PLAYGROUND_RELEASES_LOG_ID, None)
                 # 流要结束（read 返回而不是一直等下去）；落后时写没写出最后那条通知取决于时机，不作要求。
                 events.read()
-                assert not server._subscribers, "the closed stream unsubscribes"
+                assert not server.broadcaster.subscribers, "the closed stream unsubscribes"
                 stream.close()
             finally:
                 server.shutdown()

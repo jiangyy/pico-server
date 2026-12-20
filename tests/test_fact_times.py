@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from picopg.server.platform.persistence.writer import LogWriter
 from picopg.replica import Position, ReplicatedRecord, record_id_of
 from picopg.replica.file_store import FileReplicaLogStore
 from picopg.server.domains.review.comments import CommentPublisher
@@ -29,23 +30,15 @@ class SubmissionTimeTest(unittest.TestCase):
             decode_request(request({"submittedAt": "2026-10-29T06:00:00"})), "a time without a zone is ambiguous"
 
 
-class FakeServer:
-    def __init__(self, store) -> None:
-        self.store = store
-
-    def append_and_broadcast(self, log_id, expected_head, records):
-        return self.store.append(log_id, expected_head, records)
-
-
 class CommentTimeTest(unittest.TestCase):
     def test_a_comment_keeps_the_time_it_was_written(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             store = FileReplicaLogStore(Path(temporary))
-            publisher = CommentPublisher(FakeServer(store), clock=lambda: "2026-10-29T06:00:00.000Z")
+            publisher = CommentPublisher(LogWriter(store), clock=lambda: "2026-10-29T06:00:00.000Z")
             publisher.add("s", "hanoi", "teacher", "看第 3 行。")
             [comment] = publisher.comments("s", "hanoi")
             assert comment.created_at == "2026-10-29T06:00:00.000Z"
-            later = CommentPublisher(FakeServer(store), clock=lambda: "2030-01-01T00:00:00.000Z")
+            later = CommentPublisher(LogWriter(store), clock=lambda: "2030-01-01T00:00:00.000Z")
             assert later.comments("s", "hanoi")[0].created_at == "2026-10-29T06:00:00.000Z", "reading never re-stamps a fact"
 
 

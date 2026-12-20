@@ -105,7 +105,7 @@ class StudentSubmissionsTest(unittest.TestCase):
                 root / "packages",
                 principal_sessions=sessions,
             )
-            server.comments.add_submission(
+            server.services.comments.add_submission(
                 "student",
                 "lesson",
                 "teacher",

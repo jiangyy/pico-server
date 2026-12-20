@@ -16,7 +16,7 @@ from picopg.server.domains.content.packages import (
     validate_version_id,
     version_id,
 )
-from picopg.server.platform.persistence.appender import AppendServer, append_locked
+from picopg.server.platform.persistence.writer import LogWriter
 from picopg.server.platform.persistence.reads import PaginationStalled, read_all
 
 PLAYGROUND_RELEASES_LOG_ID = "playground-releases"
@@ -71,12 +71,12 @@ class PublishResult:
 class PlaygroundPublisher:
     def __init__(
         self,
-        server: AppendServer,
+        log: LogWriter,
         packages: FilePackageStore,
         adapter: PackageAdapter | None = None,
     ) -> None:
-        self._server = server
-        self._store = server.store
+        self._log = log
+        self._store = log.store
         self._packages = packages
         self._adapter = adapter or ZipPackageAdapter()
         self._lock = threading.Lock()
@@ -126,7 +126,7 @@ class PlaygroundPublisher:
                 data["title"] = info.title
             if info.requires_submission:
                 data["requiresSubmission"] = True
-            append_locked(self._server, PLAYGROUND_RELEASES_LOG_ID, data)
+            self._log.add(PLAYGROUND_RELEASES_LOG_ID, data)
             return PublishResult("accepted", new_version)
 
     def package(self, playground_id: str, requested_version: str) -> tuple[str, bytes]:

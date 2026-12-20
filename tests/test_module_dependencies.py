@@ -112,6 +112,17 @@ class ModuleDependencyTest(unittest.TestCase):
                         f"{path.relative_to(SERVER)} imports {module}",
                     )
 
+    def test_only_the_log_writer_writes_the_store(self) -> None:
+        """绕过 LogWriter 写进去的记录，没有人会收到通知。"""
+        for path in _files(SERVER):
+            if path == SERVER / "platform" / "persistence" / "writer.py":
+                continue
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.Attribute) and node.attr == "append":
+                    self.assertNotRegex(
+                        ast.unparse(node.value), r"(^|\.)_?store$", f"{path.relative_to(SERVER)}:{node.lineno}"
+                    )
+
     def test_routes_get_their_services_by_name_not_from_the_server(self) -> None:
         """路由只用注入给它的服务，碰不到底下的请求处理器与服务器实例。"""
         for path in _files(SERVER / "api"):

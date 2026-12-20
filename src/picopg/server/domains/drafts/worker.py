@@ -3,15 +3,16 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 from threading import Lock
 
 from picopg.server.domains.drafts.authority import DraftAuthority
 from picopg.server.domains.drafts.protocol import DraftResult
 from picopg.server.platform.persistence.reads import read_after
+from picopg.server.platform.persistence.writer import LogWriter
 from picopg.server.platform.workers import Retry
-from picopg.replica import Position, ReplicaLogStore
+from picopg.replica import Position
 
 
 logger = logging.getLogger("picopg.server.worker")
@@ -27,18 +28,16 @@ class DraftRequestConsumer:
 
     def __init__(
         self,
-        store: ReplicaLogStore,
+        log: LogWriter,
         request_logs: tuple[str, ...],
-        on_decision: Callable[[str, Position], None] | None = None,
         checkpoint: Path | None = None,
     ) -> None:
         if len(set(request_logs)) != len(request_logs):
             raise ValueError("request_logs must be unique")
-        self._store = store
+        self._store = log.store
         self._request_logs = set(request_logs)
         self._lock = Lock()
-        self._authority = DraftAuthority(store)
-        self._on_decision = on_decision or (lambda _log_id, _head: None)
+        self._authority = DraftAuthority(log)
         self._checkpoint = checkpoint
         self._cursors: dict[str, Position] = self._load_checkpoint()
         self._waiting: dict[Position, None] = {}
@@ -76,8 +75,6 @@ class DraftRequestConsumer:
         result = self._authority.handle(position)
         if result.kind == "missingDependency":
             self._waiting[position] = None
-        if result.decision is not None:
-            self._on_decision(result.decision.log_id, result.decision)
         return position, result
 
     def _load_checkpoint(self) -> dict[str, Position]:
@@ -104,11 +101,13 @@ class DraftRequestConsumer:
         except OSError as error:
             logger.warning("cannot write draft worker checkpoint %s: %s", self._checkpoint, error)
 
-    def add_request_log(self, log_id: str) -> None:
-        if not is_draft_request_log(log_id):
-            raise ValueError("log_id is not a Draft Request Log")
-        with self._lock:
-            self._request_logs.add(log_id)
+    def follow(self, log_id: str) -> bool:
+        """新的请求，或者请求在等的那一版代码到了。"""
+        if is_draft_request_log(log_id):
+            with self._lock:
+                self._request_logs.add(log_id)
+            return True
+        return _is_draft_log(log_id, "revision")
 
 
 def draft_request_logs(bindings: Mapping[str, str]) -> tuple[str, ...]:
@@ -119,6 +118,10 @@ def draft_request_logs(bindings: Mapping[str, str]) -> tuple[str, ...]:
 
 
 def is_draft_request_log(log_id: str) -> bool:
+    return _is_draft_log(log_id, "request")
+
+
+def _is_draft_log(log_id: str, kind: str) -> bool:
     parts = log_id.split("/")
     return (
         len(parts) == 6
@@ -126,6 +129,6 @@ def is_draft_request_log(log_id: str) -> bool:
         and bool(parts[1])
         and parts[2] == "draft"
         and bool(parts[3])
-        and parts[4] == "request"
+        and parts[4] == kind
         and bool(parts[5])
     )

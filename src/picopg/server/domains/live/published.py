@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from picopg.server.domains.live.package import read_package
 from picopg.server.domains.live.runs import LessonError
 from picopg.server.platform.ids import encode_component
-from picopg.server.platform.persistence.appender import AppendServer, append_locked
+from picopg.server.platform.persistence.writer import LogWriter
 from picopg.server.platform.persistence.packages import FilePackageStore
 from picopg.server.platform.persistence.reads import read_all
 from picopg.server.platform.validation import utc_now
@@ -46,12 +46,12 @@ class PublishedLessons:
 
     def __init__(
         self,
-        server: AppendServer,
+        log: LogWriter,
         packages: FilePackageStore,
         clock: Callable[[], str] = utc_now,
     ) -> None:
-        self._server = server
-        self._store = server.store
+        self._log = log
+        self._store = log.store
         self._packages = packages
         self._clock = clock
 
@@ -88,12 +88,11 @@ class PublishedLessons:
             raise LessonConflict("this lesson was published from somewhere else")
         self._packages.put(read.lesson_id, read.version_id, read.payload)
         lesson = PublishedLesson(read.lesson_id, read.title, read.version_id, self._clock())
-        append_locked(self._server, _log_id(teacher), {"type": PUBLISHED, **lesson.value()})
+        self._log.add(_log_id(teacher), {"type": PUBLISHED, **lesson.value()})
         return lesson
 
     def withdraw(self, teacher: str, lesson_id: str) -> None:
-        append_locked(
-            self._server,
+        self._log.add(
             _log_id(teacher),
             {"type": WITHDRAWN, "lessonId": lesson_id, "withdrawnAt": self._clock()},
         )

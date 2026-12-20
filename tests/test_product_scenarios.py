@@ -155,7 +155,7 @@ class ProductScenariosTest(unittest.TestCase):
             base_url = f"http://{host}:{port}"
             try:
                 first = _package("Lesson v1", "print('starter v1')\n")
-                published = server.playgrounds.publish("lesson", None, "application/zip", first)
+                published = server.services.playgrounds.publish("lesson", None, "application/zip", first)
                 assert published.status == "accepted"
                 assert len(_records(base_url, "token-a", PLAYGROUND_RELEASES_LOG_ID)) == 1
 
@@ -236,7 +236,7 @@ class ProductScenariosTest(unittest.TestCase):
                 )
 
                 second = _package("Lesson v2", "print('starter v2')\n")
-                republished = server.playgrounds.publish(
+                republished = server.services.playgrounds.publish(
                     "lesson", published.version_id, "application/zip", second
                 )
                 assert republished.status == "accepted"

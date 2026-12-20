@@ -6,15 +6,21 @@ from collections.abc import Callable
 from threading import Event, Thread
 from typing import Protocol
 
+from picopg.replica import Position
+
 logger = logging.getLogger("picopg.server.worker")
 
 
 class LogConsumer(Protocol):
     def run_once(self) -> object: ...
 
+    def follow(self, log_id: str) -> bool:
+        """这个 Log 有了新记录：是它要处理的就记下，返回要不要醒。"""
+        ...
+
 
 class ServerWorkerThread:
-    """Wakes feature consumers after appends and once on startup."""
+    """Wakes feature consumers once on startup, and after an append to a Log one of them follows."""
 
     def __init__(self, consumers: tuple[LogConsumer, ...]) -> None:
         self._consumers = consumers
@@ -26,8 +32,10 @@ class ServerWorkerThread:
         self._thread.start()
         self._wake.set()
 
-    def notify_append(self, _log_id: str) -> None:
-        self._wake.set()
+    def log_appended(self, log_id: str, _head: Position | None) -> None:
+        # 每个消费者都要问到：各自记下自己的 Log。
+        if any([consumer.follow(log_id) for consumer in self._consumers]):
+            self._wake.set()
 
     def close(self) -> None:
         self._stop.set()

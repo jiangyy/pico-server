@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 
+from picopg.server.platform.persistence.writer import LogWriter
 from picopg.server.api.replica import HANDSHAKE_CAPABILITIES, PROTOCOL_VERSION
 from picopg.server.bootstrap.http_server import ReplicaHttpServer
 from picopg.server.domains.auth.model import PrincipalSession
@@ -38,7 +39,7 @@ def _start_server(
 ) -> tuple[ReplicaHttpServer, str]:
     store = FileReplicaLogStore(tmp / "replica")
     server = ReplicaHttpServer(
-        ("127.0.0.1", 0), store, token, bindings=bindings,
+        ("127.0.0.1", 0), LogWriter(store), token, bindings=bindings,
         principal_sessions=principal_sessions,
         principal_log_rules=(PlaygroundLogRule(), DraftLogRule(), SubmissionLogRule(), LearningAnalysisLogRule()),
     )
@@ -191,7 +192,7 @@ def _monotonic() -> float:
     return time.monotonic()
 
 
-def _append_and_broadcast(tmp: Path) -> None:
+def _append_is_broadcast(tmp: Path) -> None:
     from picopg.replica import record_id_of, Position, ReplicatedRecord
     server, base_url = _start_server(tmp, bindings=[("owned", "read")])
     host, port = server.server_address
@@ -208,9 +209,9 @@ def _append_and_broadcast(tmp: Path) -> None:
             id=record_id, log_id="owned", parent=None,
             requires=(), data={"value": 1},
         )
-        result = server.append_and_broadcast("owned", None, (record,))
-        _expect(result.kind == "accepted", f"append_and_broadcast returned {result.kind}")
-        _expect(server.store.has(Position("owned", record_id)), "store did not retain record")
+        result = server.log.append("owned", None, (record,))
+        _expect(result.kind == "accepted", f"append returned {result.kind}")
+        _expect(server.log.store.has(Position("owned", record_id)), "store did not retain record")
 
         body = _read_sse(response, _monotonic() + 2)
         _expect('"logId":"owned"' in body, f"event logId missing in {body!r}")
@@ -255,7 +256,7 @@ def _evidence_size_limit(tmp: Path) -> None:
             _expect(response["error"]["code"] == "request.invalid", f"unexpected error {response}")
         else:
             raise AssertionError("oversized Evidence was accepted")
-        _expect(server.store.head(log_id) is None, "oversized Evidence reached the store")
+        _expect(server.log.store.head(log_id) is None, "oversized Evidence reached the store")
     finally:
         _stop(server)
 
@@ -313,7 +314,7 @@ def _principal_revision_access(tmp: Path) -> None:
             requires=(),
             data={"value": "B"},
         )
-        result = server.append_and_broadcast(b_revision, None, (record,))
+        result = server.log.append(b_revision, None, (record,))
         _expect(result.kind == "accepted", f"B Revision append returned {result.kind}")
         event = _read_sse(stream_response, _monotonic() + 2)
         _expect(b_revision in event, f"same-Principal Revision event missing in {event!r}")
@@ -366,9 +367,8 @@ def _push_channel(tmp: Path) -> None:
         )
         head_position = Position("owned", record.id)
 
-        result = server.store.append("owned", None, (record,))
+        result = server.log.append("owned", None, (record,))
         _expect(result.kind == "accepted", f"direct append returned {result.kind}")
-        server.broadcast("owned", result.head)
 
         event = _read_sse(stream_response, _monotonic() + 2)
         _expect('"logId":"owned"' in event, f"event logId missing in {event!r}")
@@ -416,9 +416,9 @@ class ReplicationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw_dir:
             _push_channel(Path(raw_dir))
 
-    def test_append_and_broadcast(self) -> None:
+    def test_append_is_broadcast(self) -> None:
         with tempfile.TemporaryDirectory() as raw_dir:
-            _append_and_broadcast(Path(raw_dir))
+            _append_is_broadcast(Path(raw_dir))
 
     def test_evidence_size_limit(self) -> None:
         with tempfile.TemporaryDirectory() as raw_dir:

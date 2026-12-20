@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import re
-import threading
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from picopg.replica import Position, ReplicatedRecord
-from picopg.server.platform.persistence.appender import AppendServer, append_locked
+from picopg.server.platform.persistence.writer import LogWriter
 from picopg.server.platform.persistence.reads import PaginationStalled, read_all
 from picopg.server.platform.validation import require_non_blank_text
 
@@ -54,13 +53,12 @@ def class_roster_log_id(class_id: str) -> str:
 class ClassRosterRepository:
     def __init__(
         self,
-        server: AppendServer,
+        log: LogWriter,
         known_principals: Iterable[str],
     ) -> None:
-        self._server = server
-        self._store = server.store
+        self._log = log
+        self._store = log.store
         self._known_principals = frozenset(known_principals)
-        self._lock = threading.Lock()
 
     def replace(
         self,
@@ -78,9 +76,7 @@ class ClassRosterRepository:
             "teachers": teacher_ids,
             "students": student_ids,
         }
-        with self._lock:
-            record = append_locked(self._server, log_id, data)
-            return record.position
+        return self._log.add(log_id, data).position
 
     def directory(self) -> TeachingDirectory:
         rosters: list[ClassRoster] = []

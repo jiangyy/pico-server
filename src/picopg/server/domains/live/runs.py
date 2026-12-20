@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 
 from picopg.replica import ReplicatedRecord
-from picopg.server.platform.persistence.appender import AppendServer, append_locked
+from picopg.server.platform.persistence.writer import LogWriter
 from picopg.server.platform.persistence.projector import LogCursorProjector
 from picopg.server.platform.validation import require_non_blank_text, utc_now
 
@@ -17,7 +17,6 @@ ENDED = "lesson.ended"
 _PREFIX = "class/"
 _SUFFIX = "/lessons"
 
-LessonServer = AppendServer
 
 
 class LessonError(ValueError):
@@ -64,9 +63,9 @@ class LessonRun:
 
 
 class LessonRuns:
-    def __init__(self, server: AppendServer, clock: Callable[[], str] = utc_now) -> None:
-        self._server = server
-        self._store = server.store
+    def __init__(self, log: LogWriter, clock: Callable[[], str] = utc_now) -> None:
+        self._log = log
+        self._store = log.store
         self._clock = clock
         self._lock = threading.Lock()
         self._projector = LogCursorProjector()
@@ -215,7 +214,7 @@ class LessonRuns:
         self._projector.catch_up_log(self._store, log_id, apply_record)
 
     def _write(self, class_id: str, data: Mapping[str, object]) -> None:
-        append_locked(self._server, f"{_PREFIX}{class_id}{_SUFFIX}", data)
+        self._log.add(f"{_PREFIX}{class_id}{_SUFFIX}", data)
 
 
 def _lesson(value: object) -> LessonRef:

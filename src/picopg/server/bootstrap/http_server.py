@@ -8,8 +8,7 @@ from collections.abc import Callable, Iterable, Mapping
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from picopg.replica import AppendResult, Position, ReplicaLogStore, ReplicatedRecord
-from picopg.server.api.replica import ReplicaBroadcaster, Subscriber, build_replica_router
+from picopg.server.api.replica import ReplicaBroadcaster, build_replica_router
 from picopg.server.api.session import OPERATOR_SESSION_COOKIE, SESSION_COOKIE
 from picopg.server.domains.auth.model import (
     AuthenticatedReplica,
@@ -23,6 +22,7 @@ from picopg.server.domains.auth.model import (
 )
 from picopg.server.platform.http.context import HttpExchange
 from picopg.server.platform.http.router import Router
+from picopg.server.platform.persistence.writer import LogWriter
 from picopg.server.platform.validation import same_secret
 
 logger = logging.getLogger("picopg.server")
@@ -54,7 +54,7 @@ class ReplicaHttpServer(ThreadingHTTPServer):
     def __init__(
         self,
         address: tuple[str, int],
-        store: ReplicaLogStore,
+        log: LogWriter,
         token: str,
         bindings: Iterable[LogBinding] | None = None,
         handler_class: type[BaseHTTPRequestHandler] | None = None,
@@ -66,7 +66,7 @@ class ReplicaHttpServer(ThreadingHTTPServer):
     ) -> None:
         if not token:
             raise ValueError("replica token must be non-empty")
-        self.store = store
+        self.log = log
         self.replica_token = token
         self.bindings: Mapping[str, LogAccess] = self._compile_bindings(bindings)
         sessions = tuple(principal_sessions)
@@ -80,35 +80,17 @@ class ReplicaHttpServer(ThreadingHTTPServer):
             else None
         )
         self.operator_authenticator = operator_authenticator
-        self._broadcaster = ReplicaBroadcaster()
+        self.broadcaster = ReplicaBroadcaster()
+        log.subscribe(self.broadcaster.broadcast)
         self.replica_router = build_replica_router(
-            store=self.store,
+            log=log,
             bindings=self.bindings,
             authenticator=self.authenticator,
             log_authorization=self.log_authorization,
-            broadcaster=self._broadcaster,
-            append_and_broadcast=self.append_and_broadcast,
+            broadcaster=self.broadcaster,
         )
         self.routers: tuple[Router, ...] = (self.replica_router,)
         super().__init__(address, handler_class or ReplicaRequestHandler)
-
-    @property
-    def _subscribers(self) -> list[Subscriber]:
-        return self._broadcaster.subscribers
-
-    def broadcast(self, log_id: str, head: Position | None) -> None:
-        self._broadcaster.broadcast(log_id, head)
-
-    def append_and_broadcast(
-        self,
-        log_id: str,
-        expected_head: Position | None,
-        records: tuple[ReplicatedRecord, ...],
-    ) -> AppendResult:
-        result = self.store.append(log_id, expected_head, records)
-        if result.kind == "accepted":
-            self.broadcast(log_id, result.head)
-        return result
 
 
 class ReplicaRequestHandler(BaseHTTPRequestHandler):

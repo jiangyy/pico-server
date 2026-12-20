@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from picopg.server.platform.persistence.writer import LogWriter
 from picopg.replica import ReplicatedRecord, record_id_of
 from picopg.replica.file_store import FileReplicaLogStore
 from picopg.server.domains.drafts.protocol import revision_log_id
@@ -43,7 +44,7 @@ class SubmissionValidationTest(unittest.TestCase):
                 "playgroundId": "lesson", "revision": revision.position.to_value(),
             }, (revision.position,))
             tags = Tags()
-            consumer = SubmissionRequestConsumer(store, (request.log_id,), tags)
+            consumer = SubmissionRequestConsumer(LogWriter(store), (request.log_id,), tags)
             self.assertEqual(consumer.run_once(), 1)
             result = store.read("principal/student/submission/A/results", None, 10).records[0]
             self.assertEqual(

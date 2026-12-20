@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from picopg.server.platform.persistence.writer import LogWriter
 from picopg.replica import Position, ReplicatedRecord, record_id_of
 from picopg.replica.file_store import FileReplicaLogStore
 from picopg.server.domains.auth.model import (
@@ -62,7 +63,7 @@ def draft_rejections_are_durable(root: Path) -> None:
             "expectedHead": initial.to_value(), "expectedEpoch": 0,
         }))
 
-    consumer = DraftRequestConsumer(store, tuple(requests))
+    consumer = DraftRequestConsumer(LogWriter(store), tuple(requests))
     outcomes = consumer.run_once()
     assert [result.kind for _, result in outcomes] == ["accepted", "activeElsewhere"]
     decisions = store.read(decision_log_id(principal_id, draft_id), None, 10).records
@@ -87,7 +88,7 @@ def draft_rejections_are_durable(root: Path) -> None:
     assert decisions[-1].data["reason"] == "invalid"
 
     head = store.head(decision_log_id(principal_id, draft_id))
-    replayed = DraftRequestConsumer(store, tuple(requests)).run_once()
+    replayed = DraftRequestConsumer(LogWriter(store), tuple(requests)).run_once()
     assert [result.kind for _, result in replayed] == ["current", "invalid", "activeElsewhere"]
     assert store.head(decision_log_id(principal_id, draft_id)) == head
 
@@ -109,7 +110,7 @@ def a_restart_does_not_replay_old_requests(root: Path) -> None:
         "expectedHead": initial.to_value(), "expectedEpoch": 1,
     }))
     checkpoint = root / "workers" / "drafts.json"
-    assert [result.kind for _, result in DraftRequestConsumer(store, (a_log, b_log), checkpoint=checkpoint).run_once()] == ["accepted", "current"]
+    assert [result.kind for _, result in DraftRequestConsumer(LogWriter(store), (a_log, b_log), checkpoint=checkpoint).run_once()] == ["accepted", "current"]
     b_revision = append(store, record(revision_log_id(principal_id, draft_id, "B"), None, (initial,), {
         "type": "draft.revised", "draftId": draft_id, "replicaId": "B", "source": "print('B')", "base": initial.to_value(),
     }))
@@ -117,16 +118,16 @@ def a_restart_does_not_replay_old_requests(root: Path) -> None:
         "type": "draft.takeover", "commandId": "take", "draftId": draft_id, "replicaId": "B",
         "expectedHead": initial.to_value(), "expectedEpoch": 1, "targetHead": b_revision.to_value(),
     }))
-    assert [result.kind for _, result in DraftRequestConsumer(store, (a_log, b_log), checkpoint=checkpoint).run_once()] == ["accepted"]
+    assert [result.kind for _, result in DraftRequestConsumer(LogWriter(store), (a_log, b_log), checkpoint=checkpoint).run_once()] == ["accepted"]
     head = store.head(decision_log_id(principal_id, draft_id))
     # 重启：从 checkpoint 接着做，不在 B 接手之后的状态下重放 A 的 begin-2（那会追加一条多余的拒绝）。
-    assert DraftRequestConsumer(store, (a_log, b_log), checkpoint=checkpoint).run_once() == ()
+    assert DraftRequestConsumer(LogWriter(store), (a_log, b_log), checkpoint=checkpoint).run_once() == ()
     assert store.head(decision_log_id(principal_id, draft_id)) == head
 
 
 def draft_transitions_and_faults_are_visible(root: Path) -> None:
     store = FileReplicaLogStore(root)
-    authority = DraftAuthority(store)
+    authority = DraftAuthority(LogWriter(store))
     principal_id = "user"
     draft_id = "lesson"
     revision_a = revision_log_id(principal_id, draft_id, "A")
@@ -251,7 +252,7 @@ def branch_revisions_can_be_submitted(root: Path) -> None:
         "playgroundId": "lesson", "revision": revision.to_value(),
     }))
     tags = Tags()
-    worker = SubmissionRequestConsumer(store, (request_log,), tags)
+    worker = SubmissionRequestConsumer(LogWriter(store), (request_log,), tags)
     assert worker.run_once() == 2
     assert worker.run_once() == 0
     assert tags.calls == 1

@@ -6,13 +6,12 @@ Publishing turns the draft into comments and clears it.
 
 from __future__ import annotations
 
-import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from picopg.server.domains.review.comments import CommentError, review_fields
 from picopg.server.platform.ids import encode_component
-from picopg.server.platform.persistence.appender import AppendServer, append_locked
+from picopg.server.platform.persistence.writer import LogWriter
 from picopg.server.platform.persistence.reads import read_all
 from picopg.server.platform.validation import require_non_blank_text, utc_now
 
@@ -56,11 +55,10 @@ def checked_items(value: object) -> tuple[dict[str, object], ...]:
 
 
 class ReviewDrafts:
-    def __init__(self, server: AppendServer, clock: Callable[[], str] = utc_now) -> None:
-        self._server = server
-        self._store = server.store
+    def __init__(self, log: LogWriter, clock: Callable[[], str] = utc_now) -> None:
+        self._log = log
+        self._store = log.store
         self._clock = clock
-        self._lock = threading.Lock()
 
     def get(self, teacher: str, request_record_id: str) -> ReviewDraft | None:
         records = read_all(self._store, draft_log_id(teacher, request_record_id))
@@ -86,6 +84,4 @@ class ReviewDrafts:
         self._write(teacher, request_record_id, {"type": CLEARED, "clearedAt": self._clock()})
 
     def _write(self, teacher: str, request_record_id: str, data: Mapping[str, object]) -> None:
-        log_id = draft_log_id(teacher, request_record_id)
-        with self._lock:
-            append_locked(self._server, log_id, data)
+        self._log.add(draft_log_id(teacher, request_record_id), data)

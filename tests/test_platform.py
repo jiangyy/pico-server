@@ -1,4 +1,4 @@
-"""Unit tests for server.platform primitives: Router, guards, appender, projector, and SSE queue."""
+"""Unit tests for server.platform primitives: Router, guards, LogWriter, projector, and SSE queue."""
 
 from __future__ import annotations
 
@@ -16,9 +16,9 @@ from picopg.server.platform.http.guards import (
 )
 from picopg.server.platform.http.router import Router
 from picopg.server.platform.http.sse import BoundedEventQueue
-from picopg.server.platform.persistence.appender import append_locked
 from picopg.server.platform.persistence.packages import FilePackageStore, version_id
 from picopg.server.platform.persistence.projector import LogCursorProjector
+from picopg.server.platform.persistence.writer import LogWriter
 
 
 @dataclass
@@ -54,18 +54,6 @@ class _FakeExchange:
 
     def error(self, status: int, code: str, message: str) -> None:
         self.err = (status, code, message)
-
-
-class _FakeAppendServer:
-    def __init__(self, store: FileReplicaLogStore) -> None:
-        self.store = store
-        self.broadcasts: list[str] = []
-
-    def append_and_broadcast(self, log_id, expected_head, records):
-        result = self.store.append(log_id, expected_head, records)
-        if result.kind == "accepted":
-            self.broadcasts.append(log_id)
-        return result
 
 
 class PlatformTest(unittest.TestCase):
@@ -155,16 +143,18 @@ class PlatformTest(unittest.TestCase):
             require_operator(student)  # type: ignore[arg-type]
         self.assertEqual(ctx3.exception.status, 401)
 
-    def test_append_locked_and_cursor_projector_replay_only_new_records(self) -> None:
+    def test_log_writer_and_cursor_projector_replay_only_new_records(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             store = FileReplicaLogStore(root / "replica")
-            server = _FakeAppendServer(store)
+            log = LogWriter(store)
+            announced: list[str] = []
+            log.subscribe(lambda log_id, _head: announced.append(log_id))
             projector = LogCursorProjector()
             seen: list[int] = []
 
-            append_locked(server, "class/c1/events", {"n": 1})
-            append_locked(server, "class/c1/events", {"n": 2})
+            log.add( "class/c1/events", {"n": 1})
+            log.add( "class/c1/events", {"n": 2})
             self.assertEqual(
                 projector.catch_up_log(store, "class/c1/events", lambda rec: seen.append(rec.data["n"])),
                 2,
@@ -174,7 +164,7 @@ class PlatformTest(unittest.TestCase):
                 projector.catch_up_log(store, "class/c1/events", lambda rec: seen.append(rec.data["n"])),
                 0,
             )
-            append_locked(server, "class/c1/events", {"n": 3})
+            log.add( "class/c1/events", {"n": 3})
             self.assertEqual(
                 projector.catch_up_log(store, "class/c1/events", lambda rec: seen.append(rec.data["n"])),
                 1,

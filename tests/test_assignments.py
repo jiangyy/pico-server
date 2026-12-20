@@ -8,9 +8,12 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from picopg.server.platform.persistence.writer import LogWriter
+from picopg.server.domains.ai.prompt import AiServices
 from picopg.server.bootstrap.app import PicoPGHttpServer
 from picopg.server.domains.assignments.protocol import AssignmentError, feed_log_id
 from picopg.server.domains.assignments.service import AssignmentConflict, AssignmentNotFound, AssignmentService
@@ -37,14 +40,6 @@ def _record(log_id, parent, requires, data):
 
 def _iso(value: datetime) -> str:
     return value.isoformat().replace("+00:00", "Z")
-
-
-class _Server:
-    def __init__(self, store) -> None:
-        self.store = store
-
-    def append_and_broadcast(self, log_id, expected_head, records):
-        return self.store.append(log_id, expected_head, records)
 
 
 class _Tags:
@@ -93,7 +88,7 @@ class AssignmentTest(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.store = FileReplicaLogStore(Path(self.temporary.name) / "replica")
         self.clock = _Clock(DUE - timedelta(hours=2))
-        self.service = AssignmentService(_Server(self.store), _directory, lambda: RELEASES, self.clock)
+        self.service = AssignmentService(LogWriter(self.store), _directory, lambda: RELEASES, self.clock)
 
     def tearDown(self) -> None:
         self.temporary.cleanup()
@@ -106,7 +101,7 @@ class AssignmentTest(unittest.TestCase):
     def _judge(self, received: datetime):
         logs = tuple(sorted({log for log in self.store.log_ids() if log.endswith("/requests")}))
         self.clock.now = received
-        consumer = SubmissionRequestConsumer(self.store, logs, _Tags(), assignment=self.service.latest, clock=self.clock)
+        consumer = SubmissionRequestConsumer(LogWriter(self.store), logs, _Tags(), assignment=self.service.latest, clock=self.clock)
         consumer.run_once()
         return SubmissionReader(self.store).list()
 
@@ -196,8 +191,9 @@ class AssignmentHttpTest(unittest.TestCase):
                 for principal in ("t1", "t2", "s1", "s2")
             )
             server = PicoPGHttpServer(("127.0.0.1", 0), store, "operator-token", root / "packages", principal_sessions=sessions)
-            server.assignments = AssignmentService(server, server.class_rosters.directory, lambda: RELEASES)
-            server.mount()
+            server.mount(replace(server.services, assignments=AssignmentService(
+                server.log, server.services.class_rosters.directory, lambda: RELEASES,
+            )))
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             host, port = server.server_address
@@ -239,8 +235,8 @@ class AssignmentHttpTest(unittest.TestCase):
                     return page
 
                 store.read = counted  # type: ignore[method-assign]
-                self.assertIsNone(server.assignments.without_ai("s1", "hanoi"))
-                self.assertIsNone(server.assignments.without_ai("s1", "hanoi"))
+                self.assertIsNone(server.services.assignments.without_ai("s1", "hanoi"))
+                self.assertIsNone(server.services.assignments.without_ai("s1", "hanoi"))
                 self.assertEqual(reads, 0, "checking AI policy reuses the caught-up assignment projection")
 
                 authorization = server.log_authorization
@@ -298,17 +294,18 @@ class AiSwitchTest(unittest.TestCase):
             sessions = [PrincipalSession.create(name, "device", f"{name}-token", {}, ["playgrounds"]) for name in ("t1", "s1")]
             server = PicoPGHttpServer(
                 ("127.0.0.1", 0), FileReplicaLogStore(root / "replica"), "op", root / "packages",
-                principal_sessions=sessions, course_agent=CourseAgentService(DshModel(dsh.url), SkillTable({})), ai_access=AiAccess(["s1"]),
+                principal_sessions=sessions, ai_services=AiServices(course_agent=CourseAgentService(DshModel(dsh.url), SkillTable({}))), ai_access=AiAccess(["s1"]),
             )
-            server.class_rosters.replace("c1", ["t1"], ["s1"])
-            server.assignments = AssignmentService(server, server.class_rosters.directory, lambda: RELEASES)
-            server.mount()
+            server.services.class_rosters.replace("c1", ["t1"], ["s1"])
+            server.mount(replace(server.services, assignments=AssignmentService(
+                server.log, server.services.class_rosters.directory, lambda: RELEASES,
+            )))
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             course = {"playgroundId": "hanoi", "versionId": "v1"}
             other = {**course, "playgroundId": "maze"}
             try:
-                quiz = server.assignments.publish("t1", {"classId": "c1", "playgroundId": "hanoi", "title": "小测", "ai": False})
+                quiz = server.services.assignments.publish("t1", {"classId": "c1", "playgroundId": "hanoi", "title": "小测", "ai": False})
                 self.assertFalse(quiz.ai)
                 status, text = post("s1-token", course)
                 error = json.loads(text)["error"]
@@ -317,12 +314,12 @@ class AiSwitchTest(unittest.TestCase):
                 self.assertEqual(post("s1-token", other)[0], 200, "other courses keep their AI")
                 self.assertEqual(post("s1-token", None)[0], 403, "nor can the tutor answer during the quiz")
 
-                server.assignments.revise("t1", quiz.assignment_id, {"ai": True})
+                server.services.assignments.revise("t1", quiz.assignment_id, {"ai": True})
                 self.assertEqual(post("s1-token", course)[0], 200, "turning AI back on")
-                server.assignments.revise("t1", quiz.assignment_id, {"ai": False, "closesAt": _iso(datetime.now(timezone.utc))})
+                server.services.assignments.revise("t1", quiz.assignment_id, {"ai": False, "closesAt": _iso(datetime.now(timezone.utc))})
                 self.assertEqual(post("s1-token", course)[0], 200, "a closed assignment no longer holds AI back")
                 with self.assertRaises(AssignmentError):
-                    server.assignments.revise("t1", quiz.assignment_id, {"ai": "no"})
+                    server.services.assignments.revise("t1", quiz.assignment_id, {"ai": "no"})
             finally:
                 server.shutdown()
                 server.server_close()

@@ -6,7 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from picopg.server.platform.persistence.reads import find_record, read_all
-from picopg.replica import Position, ReplicaLogStore, ReplicatedRecord, record_id_of
+from picopg.server.platform.persistence.writer import LogWriter
+from picopg.replica import Position, ReplicatedRecord, record_id_of
 
 from picopg.server.domains.drafts.protocol import (
     DraftRef,
@@ -56,8 +57,9 @@ class _Decision:
 class DraftAuthority:
     """Consumes one request Position and conditionally appends a Draft decision."""
 
-    def __init__(self, store: ReplicaLogStore) -> None:
-        self._store = store
+    def __init__(self, log: LogWriter) -> None:
+        self._log = log
+        self._store = log.store
 
     def initialize(self, principal_id: str, draft_id: str, initial_head: Position) -> DraftResult:
         try:
@@ -79,7 +81,7 @@ class DraftAuthority:
                 return DraftResult("current", ref, existing[-1].position)
             data = {"type": "draft.started", "draftId": draft_id, "head": initial_head.to_value()}
             record = _record(decision_log_id(principal_id, draft_id), None, (), data)
-            result = self._store.append(record.log_id, None, (record,))
+            result = self._log.append(record.log_id, None, (record,))
             if result.kind != "accepted":
                 return self.initialize(principal_id, draft_id, initial_head)
             return DraftResult("accepted", DraftRef(initial_head, None, 0), record.position)
@@ -319,7 +321,7 @@ class DraftAuthority:
             (),
             outcome.data,
         )
-        appended = self._store.append(
+        appended = self._log.append(
             record.log_id,
             decisions[-1].position,
             (record,),
@@ -354,5 +356,5 @@ class DraftAuthority:
             "epoch": ref.epoch,
         }
         record = _record(decisions[-1].log_id, decisions[-1].position, (), data)
-        appended = self._store.append(record.log_id, decisions[-1].position, (record,))
+        appended = self._log.append(record.log_id, decisions[-1].position, (record,))
         return record.position if appended.kind == "accepted" else None

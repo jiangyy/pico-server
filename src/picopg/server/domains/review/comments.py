@@ -7,19 +7,14 @@ append to it. One Log per Draft, so read grants stay per Draft like the Decision
 from __future__ import annotations
 
 import re
-import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Union
 
 from picopg.replica import Position, ReplicatedRecord
 from picopg.server.platform.ids import encode_component
-from picopg.server.platform.persistence.appender import (
-    AppendServer,
-    append_batch_locked,
-    append_locked,
-)
 from picopg.server.platform.persistence.reads import PaginationStalled, read_all
+from picopg.server.platform.persistence.writer import LogWriter
 from picopg.server.platform.validation import (
     optional_time,
     require_non_blank_position,
@@ -86,10 +81,9 @@ def _draft_id(value: object) -> str:
 class CommentPublisher:
     """Appends comments to the Draft's comment Log, which Clients only read."""
 
-    def __init__(self, server: AppendServer, clock: Callable[[], str] = utc_now) -> None:
-        self._server = server
-        self._store = server.store
-        self._lock = threading.Lock()
+    def __init__(self, log: LogWriter, clock: Callable[[], str] = utc_now) -> None:
+        self._log = log
+        self._store = log.store
         self._clock = clock
 
     def add(self, principal_id: str, draft_id: str, author: str, text: str) -> Position:
@@ -161,9 +155,7 @@ class CommentPublisher:
             for item in items
         ]
         log_id = comment_log_id(principal_id, draft_id)
-        with self._lock:
-            records = append_batch_locked(self._server, log_id, bodies)
-            return tuple(record.position for record in records)
+        return tuple(record.position for record in self._log.add_all(log_id, bodies))
 
     def _add(
         self,
@@ -201,9 +193,7 @@ class CommentPublisher:
                 "submissionRequest": submission_request.to_value(),
                 "revision": revision.to_value(),
             })
-        with self._lock:
-            record = append_locked(self._server, log_id, data)
-            return record.position
+        return self._log.add(log_id, data).position
 
     def comments(self, principal_id: str, draft_id: str) -> tuple[Comment, ...]:
         """Reads the Draft's comments in Log order."""

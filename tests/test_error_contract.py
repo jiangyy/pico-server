@@ -9,6 +9,7 @@ import unittest
 from http.client import HTTPConnection
 from pathlib import Path
 
+from picopg.server.domains.ai.prompt import AiServices
 from picopg.server.domains.ai.access import AiAccess
 from picopg.server.bootstrap.app import build_server
 from picopg.server.domains.auth.model import PrincipalAccount
@@ -28,7 +29,7 @@ class ErrorContractTest(unittest.TestCase):
                 PrincipalAccount.create("student", "code", ["playgrounds"]),
                 PrincipalAccount.create("guest", "guest-code", []),
             ],
-            ai_access=AiAccess(everyone=True), course_hint=FakeHint(),
+            ai_access=AiAccess(everyone=True), ai_services=AiServices(course_hint=FakeHint()),
         )
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()

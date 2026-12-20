@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import http.client
 import json
 import tempfile
@@ -138,7 +139,7 @@ class DebriefRouteTest(unittest.TestCase):
             ]
             server = PicoPGHttpServer(
                 ("127.0.0.1", 0), FileReplicaLogStore(root / "replica"), "operator-token", root / "packages",
-                principal_sessions=sessions, ai_access=AiAccess(["student"]), course_debrief=fake,
+                principal_sessions=sessions, ai_access=AiAccess(["student"]), ai_services=AiServices(course_debrief=fake),
             )
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
@@ -161,8 +162,7 @@ class DebriefRouteTest(unittest.TestCase):
                 self.assertEqual(call("student-token", {**body, "source": ""})[0], 400)
                 fake.fail = True
                 self.assertEqual(call("student-token", body)[1]["error"]["code"], "ai.reply.invalid")
-                server.ai_services = AiServices()
-                server.mount()
+                server.mount(replace(server.services, ai=AiServices()))
                 self.assertEqual(call("student-token", body)[0], 503)
             finally:
                 server.shutdown()

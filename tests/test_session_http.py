@@ -43,7 +43,7 @@ def _cookies(headers: list[tuple[str, str]]) -> dict[str, str]:
     return result
 
 
-def _start(root: Path):
+def _start(root: Path, login_limiter=None):
     server = build_server(
         root,
         port=0,
@@ -51,6 +51,7 @@ def _start(root: Path):
         principal_accounts=[PrincipalAccount.create(
             "user", "student-code", ["playgrounds", "drafts", "submissions", "analysis"],
         )],
+        login_limiter=login_limiter,
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -89,10 +90,8 @@ class SessionHttpTest(unittest.TestCase):
     def test_repeated_wrong_access_codes_are_slowed_down(self) -> None:
         from picopg.server.domains.auth.limiter import LoginLimiter
         with tempfile.TemporaryDirectory() as temporary:
-            server, thread = _start(Path(temporary))
             now = [0.0]
-            server.login_limiter = LoginLimiter(failures=3, window=60, clock=lambda: now[0])
-            server.mount()
+            server, thread = _start(Path(temporary), LoginLimiter(failures=3, window=60, clock=lambda: now[0]))
             try:
                 for _ in range(3):
                     assert _request(server, "POST", "/api/v1/session", value={"accessCode": "guess"})[0] == 401

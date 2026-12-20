@@ -70,8 +70,7 @@ def main(argv: list[str] | None = None) -> int:
         bindings = load_bindings(arguments.binding, arguments.binding_config)
         principal_sessions, principal_accounts = load_principals(arguments.principal_config)
         submission_tag_writer = load_submission_tag_writer(arguments.submission_repositories)
-        ai_budget = load_ai_budget()
-        ai_services = load_ai_services(ai_budget, arguments.data / "packages")
+        ai_services = load_ai_services(load_ai_budget(), arguments.data / "packages")
         ai_access = AiAccess.from_setting(os.environ.get("PICOPG_AI_PRINCIPALS"))
     except ValueError as error:
         logger.error("invalid server configuration: %s", error)
@@ -86,13 +85,8 @@ def main(argv: list[str] | None = None) -> int:
         principal_accounts=principal_accounts,
         secure_cookies=not arguments.insecure_cookies,
         submission_tag_writer=submission_tag_writer,
-        course_agent=ai_services.course_agent,
+        ai_services=ai_services,
         ai_access=ai_access,
-        ai_budget=ai_budget,
-        course_hint=ai_services.course_hint,
-        course_diagnose=ai_services.course_diagnose,
-        course_follow=ai_services.course_follow,
-        course_debrief=ai_services.course_debrief,
     )
     host, port = server.server_address
     logger.info(

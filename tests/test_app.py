@@ -89,16 +89,16 @@ def _replaceable_package_format(root: Path) -> None:
         package_adapter=FuturePackageAdapter(),
     )
     try:
-        result = server.playgrounds.publish(
+        result = server.services.playgrounds.publish(
             "future", None, "application/x-pico", b"future-package"
         )
         _expect(result.status == "accepted", "replacement adapter did not publish")
-        release = server.playgrounds.catalog()[0]
+        release = server.services.playgrounds.catalog()[0]
         _expect(
             release.media_type == "application/x-pico",
             "replacement media type did not reach the release",
         )
-        media_type, payload = server.playgrounds.package(
+        media_type, payload = server.services.playgrounds.package(
             "future", result.version_id
         )
         _expect(
@@ -208,9 +208,9 @@ class AppTest(unittest.TestCase):
 
             restarted = build_server(root, port=0, token="secret")
             try:
-                catalog = restarted.playgrounds.catalog()
+                catalog = restarted.services.playgrounds.catalog()
                 _expect(len(catalog) == 1 and catalog[0].title == "Second", "release Log was not durable")
-                media_type, payload = restarted.playgrounds.package(
+                media_type, payload = restarted.services.playgrounds.package(
                     "demo", catalog[0].version_id
                 )
                 _expect(media_type == "application/zip" and payload == second, "package was not durable")

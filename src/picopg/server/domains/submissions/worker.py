@@ -6,6 +6,7 @@ from threading import Lock
 from typing import Protocol
 
 from picopg.server.platform.persistence.reads import read_after, read_all
+from picopg.server.platform.persistence.writer import LogWriter
 from picopg.server.domains.assignments.model import AssignmentRevision
 from picopg.server.domains.assignments.protocol import time_value
 from picopg.server.platform.workers import Retry
@@ -13,7 +14,7 @@ from picopg.server.domains.submissions.logs import is_request_log, result_log
 from picopg.server.domains.submissions.protocol import decode_request, read_source
 from picopg.server.domains.submissions.receipt import judge
 from picopg.server.platform.validation import require_non_blank_text
-from picopg.replica import Position, ReplicaLogStore, ReplicatedRecord, record_id_of
+from picopg.replica import Position, ReplicatedRecord, record_id_of
 
 
 class SubmissionTagWriter(Protocol):
@@ -31,10 +32,9 @@ class SubmissionTagWriter(Protocol):
 class SubmissionRequestConsumer:
     def __init__(
         self,
-        store: ReplicaLogStore,
+        log: LogWriter,
         request_logs: tuple[str, ...],
         tags: SubmissionTagWriter,
-        on_result: Callable[[str, Position], None] | None = None,
         assignment: Callable[[str], AssignmentRevision | None] = lambda _id: None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ) -> None:
@@ -42,11 +42,11 @@ class SubmissionRequestConsumer:
             raise ValueError("request_logs must be unique")
         if any(not is_request_log(log_id) for log_id in request_logs):
             raise ValueError("request_logs must contain only Submission Request Logs")
-        self._store = store
+        self._log = log
+        self._store = log.store
         self._request_logs = set(request_logs)
         self._lock = Lock()
         self._tags = tags
-        self._on_result = on_result or (lambda _log_id, _head: None)
         self._assignment = assignment
         self._clock = clock
         # 每个请求日志：处理到哪一条请求、结果日志的头（只有这里写它）。第一次看到时从结果日志里重建。
@@ -74,11 +74,12 @@ class SubmissionRequestConsumer:
     def next_wake_delay(self) -> float | None:
         return self._retry.next_delay()
 
-    def add_request_log(self, log_id: str) -> None:
+    def follow(self, log_id: str) -> bool:
         if not is_request_log(log_id):
-            raise ValueError("log_id is not a Submission Request Log")
+            return False
         with self._lock:
             self._request_logs.add(log_id)
+        return True
 
     def _run_log(self, request_log: str) -> int:
         output_log = result_log(request_log)
@@ -90,12 +91,11 @@ class SubmissionRequestConsumer:
             data, requires = self._result(request)
             dependencies = _unique((request.position, *requires), output_log)
             record = _record(output_log, head, dependencies, data)
-            appended = self._store.append(output_log, head, (record,))
+            appended = self._log.append(output_log, head, (record,))
             if appended.kind != "accepted":
                 raise RuntimeError(f"{output_log} lost its single writer")
             self._heads[request_log] = record.position
             self._cursors[request_log] = request.position
-            self._on_result(output_log, record.position)
             handled += 1
         return handled
 

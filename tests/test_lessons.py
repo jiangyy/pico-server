@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import http.client
 import io
 import json
@@ -101,8 +102,7 @@ class LessonRouteTest(unittest.TestCase):
             session = PrincipalSession.create("student", "device", "student-token", {}, ["playgrounds"])
             server = PicoPGHttpServer(("127.0.0.1", 0), FileReplicaLogStore(root / "replica"), "operator-token", root / "packages",
                                       principal_sessions=[session])
-            server.lessons = LessonIndex(FakeCatalog({"hanoi": package("hanoi", HANOI)}))
-            server.mount()
+            server.mount(replace(server.services, lessons=LessonIndex(FakeCatalog({"hanoi": package("hanoi", HANOI)}))))
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             connection = http.client.HTTPConnection(*server.server_address)

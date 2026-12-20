@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import http.client
 import json
 import tempfile
@@ -7,6 +8,7 @@ import threading
 import unittest
 from pathlib import Path
 
+from picopg.server.domains.ai.prompt import AiServices
 from picopg.replica.file_store import FileReplicaLogStore
 from picopg.server.domains.ai.access import AiAccess
 from picopg.server.domains.ai.agent import CourseAgentService, TurnRequest
@@ -70,7 +72,7 @@ class RouteTest(unittest.TestCase):
         self.server = PicoPGHttpServer(
             ("127.0.0.1", 0), FileReplicaLogStore(root / "replica"), "operator-token", root / "packages",
             principal_sessions=[session], ai_access=AiAccess(["student"]),
-            course_follow=FakeFollow(), course_hint=FakeHint(), course_agent=CourseAgentService(DshModel(self.dsh.url, self.budget), SkillTable({})),
+            ai_services=AiServices(course_follow=FakeFollow(), course_hint=FakeHint(), course_agent=CourseAgentService(DshModel(self.dsh.url, self.budget), SkillTable({}))),
         )
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -151,8 +153,7 @@ class RouteTest(unittest.TestCase):
                 self.asked += 1
                 return self if self.asked > 2 else None
 
-        self.server.assignments = Closing()
-        self.server.mount()
+        self.server.mount(replace(self.server.services, assignments=Closing()))
         _, frames = self.turn()
         self.assertEqual(frames, [*self.dsh.lines[:2], {"type": "failed", "message": "做「作业一」时不能用 AI"}])
         self.assertEqual(self.turn()[0], 403)

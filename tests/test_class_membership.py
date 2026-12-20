@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 
+from picopg.server.domains.ai.prompt import AiServices
 from picopg.server.bootstrap.app import PicoPGHttpServer
 from picopg.server.domains.auth.model import PrincipalSession
 from picopg.server.domains.drafts.protocol import revision_log_id
@@ -198,7 +199,7 @@ class ClassMembershipTest(unittest.TestCase):
                     value={"teachers": ["t1"], "students": ["s2", "s1"]},
                 )
                 assert status == 201
-                directory = server.class_rosters.directory()
+                directory = server.services.class_rosters.directory()
                 assert directory.students_of("t1") == frozenset(("s1", "s2"))
                 assert [(roster.class_id, roster.students) for roster in directory.classes_of("t1")] == [("python-1", frozenset(("s1", "s2")))]
                 assert directory.classes_of("s1") == ()
@@ -341,7 +342,7 @@ class TeacherInsightTest(unittest.TestCase):
             agent = DraftingAgent()
             server = PicoPGHttpServer(
                 ("127.0.0.1", 0), store, "operator-token", root / "packages",
-                principal_sessions=sessions, course_agent=agent, ai_access=AiAccess(["t1"]),
+                principal_sessions=sessions, ai_services=AiServices(course_agent=agent), ai_access=AiAccess(["t1"]),
             )
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()

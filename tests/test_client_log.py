@@ -38,9 +38,8 @@ class ClientLogRouteTest(unittest.TestCase):
                 "operator-token",
                 root / "packages",
                 principal_sessions=[session],
+                client_log_limiter=ClientLogLimiter(per_minute=2),
             )
-            server.client_log_limiter = ClientLogLimiter(per_minute=2)
-            server.mount()
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             connection = http.client.HTTPConnection(*server.server_address)

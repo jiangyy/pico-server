@@ -7,6 +7,7 @@ import threading
 import unittest
 from pathlib import Path
 
+from picopg.server.domains.ai.prompt import AiServices
 from picopg.replica.file_store import FileReplicaLogStore
 from picopg.server.domains.ai.access import AiAccess
 from picopg.server.domains.ai.course import SkillTable
@@ -136,7 +137,7 @@ class HintRouteTest(unittest.TestCase):
         session = PrincipalSession.create("student", "device", "student-token", {}, ["playgrounds"])
         server = PicoPGHttpServer(
             ("127.0.0.1", 0), FileReplicaLogStore(root / "replica"), "operator-token", root / "packages",
-            principal_sessions=[session], ai_access=AiAccess(["student"]), course_hint=hint,
+            principal_sessions=[session], ai_access=AiAccess(["student"]), ai_services=AiServices(course_hint=hint),
         )
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

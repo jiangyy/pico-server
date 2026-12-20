@@ -7,12 +7,10 @@ import threading
 from collections.abc import Callable, Mapping
 
 from picopg.replica import (
-    AppendResult,
     InvalidReplicaData,
     MissingDependency,
     Position,
     ReplicaLogError,
-    ReplicaLogStore,
     ReplicatedRecord,
     UnknownPosition,
 )
@@ -27,6 +25,7 @@ from picopg.server.platform.http.context import HttpExchange
 from picopg.server.platform.http.errors import HttpError
 from picopg.server.platform.http.router import Router
 from picopg.server.platform.http.sse import BoundedEventQueue
+from picopg.server.platform.persistence.writer import LogWriter
 
 MAX_PAGE_RECORDS = 128
 PROTOCOL_VERSION = 1
@@ -75,15 +74,13 @@ class ReplicaBroadcaster:
 
 def build_replica_router(
     *,
-    store: ReplicaLogStore,
+    log: LogWriter,
     bindings: Mapping[str, str],
     authenticator: Authenticator | None,
     log_authorization: LogAuthorization | None,
     broadcaster: ReplicaBroadcaster,
-    append_and_broadcast: Callable[
-        [str, Position | None, tuple[ReplicatedRecord, ...]], AppendResult
-    ],
 ) -> Router:
+    store = log.store
     router = Router(
         error_map={
             ValueError: (400, "request.invalid"),
@@ -216,7 +213,7 @@ def build_replica_router(
             ReplicatedRecord.from_value(record, log_id=log_id) for record in records_value
         )
         validate_evidence_size(log_id, records)
-        result = append_and_broadcast(log_id, expected, records)
+        result = log.append(log_id, expected, records)
         req.send_json(409 if result.kind == "changed" else 200, result.to_value())
 
     router.get("/healthz", healthz)
