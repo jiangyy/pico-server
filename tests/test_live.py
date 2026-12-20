@@ -737,6 +737,36 @@ class SharedLessonTest(unittest.TestCase):
         again = type(self.server.live.runs)(self.server)
         self.assertEqual(again.get(run).value(), self.server.live.runs.get(run).value())
 
+    def test_looking_up_a_known_run_only_checks_its_own_class_log(self) -> None:
+        first = self.open()
+        other = self.call("/api/v1/teacher/lessons", "t2", "POST", {"classId": "c2", "design": DESIGN})[1]["lesson"]["runId"]
+        self.assertNotEqual(first, other)
+        store = self.server.store
+        log_id_scans = 0
+        touched_logs: list[str] = []
+        real_log_ids = store.log_ids
+        real_read = store.read
+
+        def counted_log_ids():
+            nonlocal log_id_scans
+            log_id_scans += 1
+            return real_log_ids()
+
+        def counted_read(log_id, after, limit):
+            touched_logs.append(log_id)
+            return real_read(log_id, after, limit)
+
+        store.log_ids = counted_log_ids  # type: ignore[method-assign]
+        store.read = counted_read  # type: ignore[method-assign]
+        try:
+            found = self.server.live.runs.get(first)
+            self.assertIsNotNone(found)
+            self.assertEqual(log_id_scans, 0, "known run_id lookup must not scan all store log_ids")
+            self.assertEqual(touched_logs, ["class/c1/lessons"])
+        finally:
+            store.log_ids = real_log_ids  # type: ignore[method-assign]
+            store.read = real_read  # type: ignore[method-assign]
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -75,6 +75,7 @@ class LessonRuns:
         self._lock = threading.Lock()
         self._cursors: dict[str, Position] = {}
         self._by_class: dict[str, dict[str, LessonRun]] = {}
+        self._by_id: dict[str, LessonRun] = {}
 
     def start(self, class_id: str, teacher: str, playground_id: str, version_id: str) -> LessonRun:
         require_non_blank_text(version_id, "versionId", error_type=LessonError)
@@ -106,7 +107,13 @@ class LessonRuns:
             return ended
 
     def get(self, run_id: str) -> LessonRun | None:
-        return next((run for run in self.all() if run.run_id == run_id), None)
+        with self._lock:
+            known = self._by_id.get(run_id)
+            if known is not None:
+                self._catch_up_class(known.class_id)
+                return self._by_id.get(run_id)
+            self._catch_up_all()
+            return self._by_id.get(run_id)
 
     def active(self, class_ids: frozenset[str] | None = None) -> tuple[LessonRun, ...]:
         with self._lock:
@@ -144,7 +151,7 @@ class LessonRuns:
             if data.get("type") == STARTED:
                 raw_version = data.get("versionId")
                 lesson = None if data.get("lesson") is None else _lesson(data["lesson"])
-                runs[run_id] = LessonRun(
+                run = LessonRun(
                     run_id, class_id,
                     require_non_blank_text(data.get("teacher"), "teacher", error_type=LessonError),
                     None if lesson is not None else require_non_blank_text(data.get("playgroundId"), "playgroundId", error_type=LessonError),
@@ -155,10 +162,12 @@ class LessonRuns:
                         data["privateVersion"], "privateVersion", error_type=LessonError
                     ),
                 )
+                runs[run_id] = self._by_id[run_id] = run
             elif data.get("type") == ENDED and run_id in runs:
-                runs[run_id] = replace(runs[run_id], ended_at=require_non_blank_text(
+                ended = replace(runs[run_id], ended_at=require_non_blank_text(
                     data.get("endedAt"), "endedAt", error_type=LessonError
                 ))
+                runs[run_id] = self._by_id[run_id] = ended
             after = record.position
         if after is not None:
             self._cursors[log_id] = after

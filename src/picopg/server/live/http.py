@@ -1,15 +1,15 @@
-"""Live-lesson routes: the teacher opens and ends a lesson; both sides hold an event stream and post messages."""
+"""Live-lesson routes: teacher management, shared-lesson state sync, and playground message relay."""
 
 from __future__ import annotations
 
 import json
 import queue
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
 from picopg.server.common.validation import require_non_blank_text
-from picopg.server.live.broker import MessageTooLarge, Seat, Shown
+from picopg.server.live.broker import Mailbox, MessageTooLarge, Seat, Shown
 from picopg.server.live.published import LessonConflict
 from picopg.server.live.runs import LessonError, LessonRun
 from picopg.server.live.service import LessonInClass, LessonNotFound, LiveService, NotTheTeacher
@@ -23,6 +23,9 @@ if TYPE_CHECKING:
 
 _TEACHER = ["", "api", "v1", "teacher", "lessons"]
 _LIVE = ["", "api", "v1", "live"]
+_LIVE_ACTIONS = frozenset(("events", "messages", "design", "present", "view", "report", "observe", "hand"))
+_NO_STORE = (("Cache-Control", "no-store"),)
+
 #: 这么久没有消息就写一行注释：断掉的连接在写的时候才发现。
 HEARTBEAT_SECONDS: float = 15
 #: 全班跟着看的课要早一点知道谁断了：客户端两次多没等到心跳就当作断线。
@@ -31,8 +34,8 @@ LESSON_HEARTBEAT_SECONDS: float = 5
 
 def dispatch_live(handler: PicoRequestHandler, path: str) -> bool:
     parts = path.split("/")
-    teacher = parts[:5] == _TEACHER
-    if not teacher and parts[:4] != _LIVE:
+    is_teacher_route = parts[:5] == _TEACHER
+    if not is_teacher_route and parts[:4] != _LIVE:
         return False
     try:
         identity = handler.authenticated_replica()
@@ -40,10 +43,10 @@ def dispatch_live(handler: PicoRequestHandler, path: str) -> bool:
             handler.error(401, "auth.required", "valid Session required")
             return True
         service = handler.server.live
-        if teacher:
-            _teacher(handler, service, identity.principal_id, parts[5:])
+        if is_teacher_route:
+            _dispatch_teacher(handler, service, identity.principal_id, parts[5:])
         else:
-            _live(handler, service, identity, parts[4:])
+            _dispatch_live(handler, service, identity, parts[4:])
     except PackageError:
         handler.error(404, "lesson.missing", "work unavailable")
     except LessonNotFound as error:
@@ -69,156 +72,233 @@ def dispatch_live(handler: PicoRequestHandler, path: str) -> bool:
     return True
 
 
-def _teacher(handler: PicoRequestHandler, service: LiveService, teacher: str, rest: list[str]) -> None:
-    if rest == [] and handler.command == "GET":
-        handler.send_json(200, {"lessons": [
-            {**run.value(), "seats": [seat.value() for seat in service.broker.seats(run.run_id)]}
-            for run in service.of_teacher(teacher)
-        ]}, (("Cache-Control", "no-store"),))
-    elif len(rest) == 2 and rest[1] == "design" and rest[0] != "published" and handler.command == "GET":
-        _send_text(handler, service.teacher_design(teacher, unquote(rest[0])))
-    elif rest == ["work"] and handler.command == "GET":
-        handler.send_json(200, {"lessons": service.history(teacher)}, (("Cache-Control", "no-store"),))
-    elif rest == ["published"] and handler.command == "GET":
-        handler.send_json(200, {"lessons": [lesson.value() for lesson in service.published(teacher)]}, (("Cache-Control", "no-store"),))
-    elif rest == ["published"] and handler.command == "POST":
-        handler.send_json(201, {"lesson": service.publish(teacher, handler.read_json()).value()})
-    elif len(rest) == 2 and rest[0] == "published" and handler.command == "GET":
-        _send_text(handler, service.published_package(teacher, unquote(rest[1])))
-    elif len(rest) == 2 and rest[0] == "published" and handler.command == "DELETE":
-        body = handler.read_json()
-        if not isinstance(body, dict) or set(body) != {"versionId"}:
-            raise LessonError("expected versionId")
-        version = require_non_blank_text(body["versionId"], "versionId", error_type=LessonError)
-        service.withdraw(teacher, unquote(rest[1]), version)
-        handler.send_json(200, {"lessonId": unquote(rest[1])})
-    elif rest == [] and handler.command == "POST":
-        handler.send_json(201, {"lesson": service.start(teacher, handler.read_json()).value()})
-    elif len(rest) == 2 and rest[1] in ("work", "collect", "resolve") and handler.command == "POST":
-        body = handler.read_json()
-        if not isinstance(body, dict) or service.work is None:
-            raise LessonError("invalid work request")
-        run_id = unquote(rest[0])
-        target = None
-        if "seat" in body:
-            seat = body["seat"]
-            if not isinstance(seat, dict):
-                raise LessonError("expected seat")
-            target = Seat(require_non_blank_text(seat.get("principalId"), "principalId", error_type=LessonError),
-                          require_non_blank_text(seat.get("replicaId"), "replicaId", error_type=LessonError))
-        if rest[1] == "work":
-            run = service.archived(teacher, run_id)
-            if body == {"design": True}:
-                _send_text(handler, service.design(run))
-                return
-            if not body:
-                result = {"batches": service.work.list(run)}
-            elif isinstance(body.get("id"), str) and type(body.get("index")) is int:
-                result = service.work.read(run, body["id"], body["index"])
-            else:
-                raise LessonError("invalid work reference")
-        elif rest[1] == "resolve":
-            run = service.presenting(teacher, run_id)
-            if not target or not isinstance(body.get("hand"), str):
-                raise LessonError("missing hand")
-            service.views.resolve(run_id, target, body["hand"])
-            service.broker.hands_changed(run_id, target)
-            result = {}
-        else:
-            run = service.presenting(teacher, run_id)
-            slide = require_non_blank_text(body.get("slide"), "slide", error_type=LessonError)
-            if target is None and body.get("all") is not True:
-                raise LessonError("specify a seat or the whole class")
-            captured = service.views.collect(run_id, service.roster(run), target, slide)
-            service.teaching(teacher, run_id)
-            result = service.work.save(run, teacher, captured)
-        handler.send_json(200, result, (("Cache-Control", "no-store"),))
-    elif len(rest) == 2 and rest[1] == "end" and handler.command == "POST":
-        handler.send_json(200, {"lesson": service.end(teacher, unquote(rest[0])).value()})
-    else:
-        handler.error(405, "method.not_allowed", "method not allowed")
+# ---------------------------------------------------------------------------
+# 1. 教师专属路由：/api/v1/teacher/lessons/...
+# ---------------------------------------------------------------------------
 
 
-def _live(handler: PicoRequestHandler, service: LiveService, identity: AuthenticatedReplica, rest: list[str]) -> None:
-    if rest == [] and handler.command == "GET":
-        handler.send_json(200, {"lessons": [run.value() for run in service.of_student(identity.principal_id)]},
-                          (("Cache-Control", "no-store"),))
+def _dispatch_teacher(
+    handler: PicoRequestHandler,
+    service: LiveService,
+    teacher: str,
+    rest: list[str],
+) -> None:
+    method = handler.command
+    if rest == []:
+        if method == "GET":
+            lessons = [
+                {**run.value(), "seats": [seat.value() for seat in service.broker.seats(run.run_id)]}
+                for run in service.of_teacher(teacher)
+            ]
+            handler.send_json(200, {"lessons": lessons}, _NO_STORE)
+            return
+        if method == "POST":
+            handler.send_json(201, {"lesson": service.start(teacher, handler.read_json()).value()})
+            return
+    elif rest == ["work"] and method == "GET":
+        handler.send_json(200, {"lessons": service.history(teacher)}, _NO_STORE)
         return
-    if len(rest) != 2 or not rest[0] or rest[1] not in ("events", "messages", "design", "present", "view", "report", "observe", "hand"):
+    elif rest and rest[0] == "published":
+        if _dispatch_published(handler, service, teacher, rest[1:]):
+            return
+    elif len(rest) == 2:
+        if _dispatch_teacher_run(handler, service, teacher, unquote(rest[0]), rest[1]):
+            return
+    handler.error(405, "method.not_allowed", "method not allowed")
+
+
+def _dispatch_published(
+    handler: PicoRequestHandler,
+    service: LiveService,
+    teacher: str,
+    tail: list[str],
+) -> bool:
+    method = handler.command
+    if tail == []:
+        if method == "GET":
+            lessons = [lesson.value() for lesson in service.published(teacher)]
+            handler.send_json(200, {"lessons": lessons}, _NO_STORE)
+            return True
+        if method == "POST":
+            published = service.publish(teacher, handler.read_json())
+            handler.send_json(201, {"lesson": published.value()})
+            return True
+        return False
+    if len(tail) == 1:
+        lesson_id = unquote(tail[0])
+        if method == "GET":
+            _send_json_bytes(handler, service.published_package(teacher, lesson_id))
+            return True
+        if method == "DELETE":
+            body = handler.read_json()
+            if not isinstance(body, dict) or set(body) != {"versionId"}:
+                raise LessonError("expected versionId")
+            version = require_non_blank_text(body["versionId"], "versionId", error_type=LessonError)
+            service.withdraw(teacher, lesson_id, version)
+            handler.send_json(200, {"lessonId": lesson_id})
+            return True
+    return False
+
+
+def _dispatch_teacher_run(
+    handler: PicoRequestHandler,
+    service: LiveService,
+    teacher: str,
+    run_id: str,
+    action: str,
+) -> bool:
+    method = handler.command
+    if action == "design" and method == "GET":
+        _send_json_bytes(handler, service.teacher_design(teacher, run_id))
+        return True
+    if action == "end" and method == "POST":
+        handler.send_json(200, {"lesson": service.end(teacher, run_id).value()})
+        return True
+    if action in ("work", "collect", "resolve") and method == "POST":
+        body, target = _read_teacher_action_body(handler, service)
+        if action == "work":
+            _handle_teacher_work(handler, service, teacher, run_id, body)
+        elif action == "resolve":
+            result = _handle_teacher_resolve(service, teacher, run_id, target, body)
+            handler.send_json(200, result, _NO_STORE)
+        else:
+            result = _handle_teacher_collect(service, teacher, run_id, target, body)
+            handler.send_json(200, result, _NO_STORE)
+        return True
+    return False
+
+
+def _read_teacher_action_body(
+    handler: PicoRequestHandler,
+    service: LiveService,
+) -> tuple[dict, Seat | None]:
+    body = handler.read_json()
+    if not isinstance(body, dict) or service.work is None:
+        raise LessonError("invalid work request")
+    target = _parse_seat(body["seat"]) if "seat" in body else None
+    return body, target
+
+
+def _handle_teacher_work(
+    handler: PicoRequestHandler,
+    service: LiveService,
+    teacher: str,
+    run_id: str,
+    body: dict,
+) -> None:
+    assert service.work is not None
+    run = service.archived(teacher, run_id)
+    if body == {"design": True}:
+        _send_json_bytes(handler, service.design(run))
+        return
+    if not body:
+        result: dict = {"batches": service.work.list(run)}
+    elif isinstance(body.get("id"), str) and type(body.get("index")) is int:
+        result = service.work.read(run, body["id"], body["index"])
+    else:
+        raise LessonError("invalid work reference")
+    handler.send_json(200, result, _NO_STORE)
+
+
+def _handle_teacher_resolve(
+    service: LiveService,
+    teacher: str,
+    run_id: str,
+    target: Seat | None,
+    body: dict,
+) -> dict:
+    service.presenting(teacher, run_id)
+    if not target or not isinstance(body.get("hand"), str):
+        raise LessonError("missing hand")
+    service.views.resolve(run_id, target, body["hand"])
+    service.broker.hands_changed(run_id, target)
+    return {}
+
+
+def _handle_teacher_collect(
+    service: LiveService,
+    teacher: str,
+    run_id: str,
+    target: Seat | None,
+    body: dict,
+) -> dict:
+    assert service.work is not None
+    run = service.presenting(teacher, run_id)
+    slide = require_non_blank_text(body.get("slide"), "slide", error_type=LessonError)
+    if target is None and body.get("all") is not True:
+        raise LessonError("specify a seat or the whole class")
+    captured = service.views.collect(run_id, service.roster(run), target, slide)
+    service.teaching(teacher, run_id)
+    return service.work.save(run, teacher, captured)
+
+
+# ---------------------------------------------------------------------------
+# 2. 课堂实时路由：/api/v1/live/...（明确区分共享 Lesson 与 Playground）
+# ---------------------------------------------------------------------------
+
+
+def _dispatch_live(
+    handler: PicoRequestHandler,
+    service: LiveService,
+    identity: AuthenticatedReplica,
+    rest: list[str],
+) -> None:
+    if rest == [] and handler.command == "GET":
+        lessons = [run.value() for run in service.of_student(identity.principal_id)]
+        handler.send_json(200, {"lessons": lessons}, _NO_STORE)
+        return
+    if len(rest) != 2 or not rest[0] or rest[1] not in _LIVE_ACTIONS:
         handler.error(404, "route.not_found", "route not found")
         return
-    if rest[1] in ("present", "view"):
-        _present(handler, service, service.presenting(identity.principal_id, unquote(rest[0])), rest[1])
+
+    run_id, action = unquote(rest[0]), rest[1]
+    if action in ("present", "view"):
+        run = service.presenting(identity.principal_id, run_id)
+        _handle_podium(handler, service, run, action)
         return
-    run, seat = _role(service, identity, unquote(rest[0]))
-    if rest[1] in ("report", "observe", "hand"):
-        if run.lesson is None or (seat is None) != (rest[1] == "observe"):
-            raise NotTheTeacher("invalid classroom role")
-        if handler.command != "POST":
-            handler.error(405, "method.not_allowed", "method not allowed")
-            return
-        body = handler.read_json()
-        if not isinstance(body, dict):
-            raise LessonError("expected object")
-        if rest[1] == "hand":
-            hand = require_non_blank_text(body.get("hand"), "hand", error_type=LessonError)
-            result = service.views.raise_hand(run.run_id, seat, hand)
-            service.broker.hands_changed(run.run_id, seat)
-        elif seat is not None:
-            result = service.views.report(run.run_id, seat, body)
-        else:
-            offset = body.get("offset", 0)
-            if type(offset) is not int or offset < 0:
-                raise LessonError("invalid observation offset")
-            result = service.views.observe(run.run_id, service.broker.seats(run.run_id), offset, body.get("known"))
-            result.update(runId=run.run_id, versionId=run.lesson.version_id, roster=service.roster(run))
-        handler.send_json(200, result, (("Cache-Control", "no-store"),))
-        return
-    if rest[1] == "design":
+
+    run, seat = _resolve_role(service, identity, run_id)
+    if action in ("report", "observe", "hand"):
+        _handle_shared_participation(handler, service, run, seat, action)
+    elif action == "design":
         if handler.command != "GET":
             handler.error(405, "method.not_allowed", "method not allowed")
             return
-        _send_text(handler, service.design(run))
-        return
-    if rest[1] == "messages" and run.lesson is not None:
-        handler.error(403, "lesson.forbidden", "a shared lesson carries no messages")
-        return
-    if rest[1] == "events" and handler.command == "GET":
-        _stream(handler, service, run, seat)
-    elif rest[1] == "messages" and handler.command == "POST":
-        body = handler.read_json()
-        if not isinstance(body, Mapping) or not isinstance(body.get("message"), Mapping):
-            raise LessonError("body must carry a message object")
-        if seat is not None:
-            if set(body) != {"message"}:
-                raise LessonError("a student posts only a message")
-            service.broker.from_student(run.run_id, seat, body["message"])
-            handler.send_json(202, {"delivered": True})
+        _send_json_bytes(handler, service.design(run))
+    elif action == "events":
+        if handler.command != "GET":
+            handler.error(405, "method.not_allowed", "method not allowed")
             return
-        if set(body) != {"to", "message"} or not isinstance(body["to"], Mapping):
-            raise LessonError("a teacher posts a message to a seat")
-        to = Seat(
-            require_non_blank_text(body["to"].get("principalId"), "to.principalId", error_type=LessonError),
-            require_non_blank_text(body["to"].get("replicaId"), "to.replicaId", error_type=LessonError),
-        )
-        handler.send_json(202, {"delivered": service.broker.from_teacher(run.run_id, to, body["message"])})
-    else:
-        handler.error(405, "method.not_allowed", "method not allowed")
+        if run.lesson is None:
+            _stream_playground(handler, service, run, seat)
+        else:
+            _stream_shared_lesson(handler, service, run, seat)
+    elif action == "messages":
+        _handle_playground_message(handler, service, run, seat)
 
 
-def _present(handler: PicoRequestHandler, service: LiveService, run: LessonRun, route: str) -> None:
+def _handle_podium(
+    handler: PicoRequestHandler,
+    service: LiveService,
+    run: LessonRun,
+    action: str,
+) -> None:
     """老师的页面接手这节课（回答此刻的样子，刷新后照它接着讲），或者写下变了的几片。"""
     if handler.command != "POST":
         handler.error(405, "method.not_allowed", "method not allowed")
         return
     run_id = run.run_id
     body = handler.read_json()
-    if route == "present":
+    if action == "present":
         presenter = service.views.claim(run_id)
         _, parts = service.views.since(run_id, 0)
-        _send_text(handler, f'{{"presenter":"{presenter}","parts":{parts}}}'.encode())
+        _send_json_bytes(handler, f'{{"presenter":"{presenter}","parts":{parts}}}'.encode())
         return
-    if not isinstance(body, Mapping) or set(body) != {"presenter", "seq", "parts"} or not isinstance(body["parts"], Mapping):
+    if (
+        not isinstance(body, Mapping)
+        or set(body) != {"presenter", "seq", "parts"}
+        or not isinstance(body["parts"], Mapping)
+    ):
         raise LessonError("body must contain presenter, seq and parts")
     seq = body["seq"]
     if isinstance(seq, bool) or not isinstance(seq, int):
@@ -232,35 +312,145 @@ def _present(handler: PicoRequestHandler, service: LiveService, run: LessonRun, 
     handler.send_json(200, {"seq": seq})
 
 
-def _send_text(handler: PicoRequestHandler, body: bytes) -> None:
-    handler.send_response(200)
-    handler.send_header("Content-Type", "application/json; charset=utf-8")
-    handler.send_header("Content-Length", str(len(body)))
-    handler.send_header("Cache-Control", "no-store")
-    handler.end_headers()
-    handler.wfile.write(body)
+def _handle_shared_participation(
+    handler: PicoRequestHandler,
+    service: LiveService,
+    run: LessonRun,
+    seat: Seat | None,
+    action: str,
+) -> None:
+    if run.lesson is None or (seat is None) != (action == "observe"):
+        raise NotTheTeacher("invalid classroom role")
+    if handler.command != "POST":
+        handler.error(405, "method.not_allowed", "method not allowed")
+        return
+    body = handler.read_json()
+    if not isinstance(body, dict):
+        raise LessonError("expected object")
+    if action == "hand":
+        assert seat is not None
+        hand = require_non_blank_text(body.get("hand"), "hand", error_type=LessonError)
+        result = service.views.raise_hand(run.run_id, seat, hand)
+        service.broker.hands_changed(run.run_id, seat)
+    elif action == "report":
+        assert seat is not None
+        result = service.views.report(run.run_id, seat, body)
+    else:
+        offset = body.get("offset", 0)
+        if type(offset) is not int or offset < 0:
+            raise LessonError("invalid observation offset")
+        result = service.views.observe(
+            run.run_id,
+            service.broker.seats(run.run_id),
+            offset,
+            body.get("known"),
+        )
+        result.update(
+            runId=run.run_id,
+            versionId=run.lesson.version_id,
+            roster=service.roster(run),
+        )
+    handler.send_json(200, result, _NO_STORE)
 
 
-def _role(service: LiveService, identity: AuthenticatedReplica, run_id: str) -> tuple[LessonRun, Seat | None]:
-    """教这个班的是老师（seat 为 None），在这个班里的是学生的一个座位。"""
-    try:
-        return service.teaching(identity.principal_id, run_id), None
-    except LessonNotFound:
-        return service.attending(identity.principal_id, run_id), Seat(identity.principal_id, identity.replica_id)
+def _handle_playground_message(
+    handler: PicoRequestHandler,
+    service: LiveService,
+    run: LessonRun,
+    seat: Seat | None,
+) -> None:
+    if run.lesson is not None:
+        handler.error(403, "lesson.forbidden", "a shared lesson carries no messages")
+        return
+    if handler.command != "POST":
+        handler.error(405, "method.not_allowed", "method not allowed")
+        return
+    body = handler.read_json()
+    if not isinstance(body, Mapping) or not isinstance(body.get("message"), Mapping):
+        raise LessonError("body must carry a message object")
+    if seat is not None:
+        if set(body) != {"message"}:
+            raise LessonError("a student posts only a message")
+        service.broker.from_student(run.run_id, seat, body["message"])
+        handler.send_json(202, {"delivered": True})
+        return
+    if set(body) != {"to", "message"} or not isinstance(body["to"], Mapping):
+        raise LessonError("a teacher posts a message to a seat")
+    to = _parse_seat(body["to"], prefix="to.")
+    delivered = service.broker.from_teacher(run.run_id, to, body["message"])
+    handler.send_json(202, {"delivered": delivered})
 
 
-def _stream(handler: PicoRequestHandler, service: LiveService, run: LessonRun, seat: Seat | None) -> None:
+# ---------------------------------------------------------------------------
+# 3. SSE 事件流：拆分 Playground 透传流与共享 Lesson 状态流，共享底层传输泵
+# ---------------------------------------------------------------------------
+
+
+def _stream_playground(
+    handler: PicoRequestHandler,
+    service: LiveService,
+    run: LessonRun,
+    seat: Seat | None,
+) -> None:
     box = service.broker.open(run.run_id, seat)
-    heartbeat = HEARTBEAT_SECONDS if run.lesson is None else min(HEARTBEAT_SECONDS, LESSON_HEARTBEAT_SECONDS)
+    try:
+        _pump_sse(handler, box, HEARTBEAT_SECONDS, on_shown=None)
+    finally:
+        service.broker.close(box)
+
+
+def _stream_shared_lesson(
+    handler: PicoRequestHandler,
+    service: LiveService,
+    run: LessonRun,
+    seat: Seat | None,
+) -> None:
+    run_id = run.run_id
+    box = service.broker.open(run_id, seat)
+    heartbeat = min(HEARTBEAT_SECONDS, LESSON_HEARTBEAT_SECONDS)
     #: 这一路已经送到第几版：一连上从 0 起，送的就是整份。
     sent = 0
-    connection = None
-    if run.lesson is not None and seat is None and service.views.hands(run.run_id):
-        box.shown()
-    if run.lesson is not None and seat is not None:
+    connection: str | None = None
+
+    if seat is None:
+        if service.views.hands(run_id):
+            box.shown()
+    else:
         if handler.headers.get("X-Pico-Participation") == "1":
-            connection = service.views.connect(run.run_id, seat)
+            connection = service.views.connect(run_id, seat)
         box.shown()
+
+    def render_shown() -> str:
+        nonlocal sent
+        if seat is None:
+            return json.dumps({"hands": service.views.hands(run_id)})
+        online = json.dumps(service.broker.teacher_online(run_id))
+        whole = json.dumps(sent == 0)
+        sent, parts = service.views.since(run_id, sent, seat)
+        payload = f'{{"view":{{"whole":{whole},"teacher":{online},"parts":{parts}}}}}'
+        if connection:
+            about = json.dumps({
+                "connection": connection,
+                "version": service.views.mark(run_id, sent),
+                "hand": service.views.hand(run_id, seat),
+            })
+            payload = about[:-1] + "," + payload[1:]
+        return payload
+
+    try:
+        _pump_sse(handler, box, heartbeat, on_shown=render_shown)
+    finally:
+        if connection and seat:
+            service.views.disconnect(run_id, seat, connection)
+        service.broker.close(box)
+
+
+def _pump_sse(
+    handler: PicoRequestHandler,
+    box: Mailbox,
+    heartbeat: float,
+    on_shown: Callable[[], str] | None,
+) -> None:
     try:
         handler.send_response(200)
         handler.send_header("Content-Type", "text/event-stream")
@@ -282,21 +472,9 @@ def _stream(handler: PicoRequestHandler, service: LiveService, run: LessonRun, s
                 break
             if isinstance(event, Shown):
                 box.taking()
-                if run.lesson is None:
+                if on_shown is None:
                     continue
-                if seat is None:
-                    event = json.dumps({"hands": service.views.hands(run.run_id)})
-                    handler.wfile.write(b"data: " + event.encode() + b"\n\n")
-                    handler.wfile.flush()
-                    continue
-                online = json.dumps(service.broker.teacher_online(run.run_id))
-                whole = json.dumps(sent == 0)
-                sent, parts = service.views.since(run.run_id, sent, seat)
-                event = f'{{"view":{{"whole":{whole},"teacher":{online},"parts":{parts}}}}}'
-                if connection:
-                    about = json.dumps({"connection": connection, "version": service.views.mark(run.run_id, sent),
-                                        "hand": service.views.hand(run.run_id, seat)})
-                    event = about[:-1] + "," + event[1:]
+                event = on_shown()
             handler.wfile.write(b"data: " + event.encode("utf-8") + b"\n\n")
             handler.wfile.flush()
     except (ConnectionError, BrokenPipeError, OSError):
@@ -305,6 +483,41 @@ def _stream(handler: PicoRequestHandler, service: LiveService, run: LessonRun, s
         handler.close_connection = True
         if box.overflowed.is_set():
             logger.warning("live stream fell behind; closing it so the client reconnects")
-        if connection and seat:
-            service.views.disconnect(run.run_id, seat, connection)
-        service.broker.close(box)
+
+
+# ---------------------------------------------------------------------------
+# 4. 辅助函数
+# ---------------------------------------------------------------------------
+
+
+def _parse_seat(raw: object, prefix: str = "") -> Seat:
+    if not isinstance(raw, Mapping):
+        raise LessonError("expected seat")
+    return Seat(
+        require_non_blank_text(raw.get("principalId"), f"{prefix}principalId", error_type=LessonError),
+        require_non_blank_text(raw.get("replicaId"), f"{prefix}replicaId", error_type=LessonError),
+    )
+
+
+def _resolve_role(
+    service: LiveService,
+    identity: AuthenticatedReplica,
+    run_id: str,
+) -> tuple[LessonRun, Seat | None]:
+    """教这个班的是老师（seat 为 None），在这个班里的是学生的一个座位。"""
+    try:
+        return service.teaching(identity.principal_id, run_id), None
+    except LessonNotFound:
+        return (
+            service.attending(identity.principal_id, run_id),
+            Seat(identity.principal_id, identity.replica_id),
+        )
+
+
+def _send_json_bytes(handler: PicoRequestHandler, body: bytes) -> None:
+    handler.send_response(200)
+    handler.send_header("Content-Type", "application/json; charset=utf-8")
+    handler.send_header("Content-Length", str(len(body)))
+    handler.send_header("Cache-Control", "no-store")
+    handler.end_headers()
+    handler.wfile.write(body)
