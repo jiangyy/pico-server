@@ -15,9 +15,9 @@ from pathlib import Path
 from urllib.parse import quote
 
 
-from picopg.server.app import PicoPGHttpServer
-from picopg.server.auth.model import PrincipalSession
-from picopg.server.drafts.protocol import revision_log_id
+from picopg.server.bootstrap.app import PicoPGHttpServer
+from picopg.server.domains.auth.model import PrincipalSession
+from picopg.server.domains.drafts.protocol import revision_log_id
 from picopg.replica import ReplicatedRecord, record_id_of
 from picopg.replica.file_store import FileReplicaLogStore
 
@@ -305,7 +305,7 @@ class DraftingAgent:
 
 
 def _evidence(store, principal_id: str, device: str, data_items) -> None:
-    from picopg.server.analysis import evidence_log_id
+    from picopg.server.domains.telemetry.analysis import evidence_log_id
 
     log = evidence_log_id(principal_id, device)
     parent = None
@@ -322,7 +322,7 @@ def _evidence(store, principal_id: str, device: str, data_items) -> None:
 
 class TeacherInsightTest(unittest.TestCase):
     def test_teachers_see_their_classes_activity_and_ai_drafts(self) -> None:
-        from picopg.server.ai.access import AiAccess
+        from picopg.server.domains.ai.access import AiAccess
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

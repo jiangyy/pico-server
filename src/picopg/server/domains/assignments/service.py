@@ -133,6 +133,7 @@ class AssignmentService:
             return self._current_unlocked().get(assignment_id)
 
     def without_ai(self, student: str, playground_id: str | None) -> AssignmentRevision | None:
+        """此刻在收、关了 AI 的那份作业：给了课程只看这门课的，没给（跨课程的问答）看这个学生所有在收的作业。"""
         now = self._clock()
         with self._lock:
             return next(
@@ -182,6 +183,7 @@ class AssignmentService:
             published = decode_published(record, revision.class_id)
             self._revisions[published.assignment_id] = published
             self._projector.advance(log_id, record.position)
+            # Feed 是投影：班级 Log 已经是事实，Feed 写到一半也能从它重建。
             for student in published.assignees:
                 append_locked(self._server, feed_log_id(student), assigned_data(published))
             return published
@@ -197,21 +199,16 @@ def _checked(revision: AssignmentRevision) -> AssignmentRevision:
     return revision
 
 
-def _body(
-    value: object,
-    allowed: frozenset[str],
-    *,
-    required: tuple[str, ...],
-) -> Mapping[str, object]:
-    if not isinstance(value, Mapping):
-        raise AssignmentError("assignment body must be an object")
-    missing = [key for key in required if key not in value]
-    if missing:
-        raise AssignmentError(f"missing {missing[0]}")
-    unknown = set(value) - allowed
+def _body(body: object, allowed: frozenset[str], *, required: tuple[str, ...]) -> Mapping[str, object]:
+    if not isinstance(body, Mapping):
+        raise AssignmentError("body must be an object")
+    unknown = set(body) - allowed
     if unknown:
-        raise AssignmentError(f"unknown assignment fields: {', '.join(sorted(unknown))}")
-    return value
+        raise AssignmentError(f"unknown field: {min(unknown)}")
+    missing = [name for name in required if name not in body]
+    if missing:
+        raise AssignmentError(f"{missing[0]} is required")
+    return body
 
 
 def _text(value: object, name: str) -> str:
@@ -226,10 +223,8 @@ def _title(value: object) -> str:
 
 
 def _instructions(value: object) -> str:
-    if not isinstance(value, str):
-        raise AssignmentError("instructions must be a string")
-    if len(value) > MAX_INSTRUCTIONS:
-        raise AssignmentError("instructions are too long")
+    if not isinstance(value, str) or len(value) > MAX_INSTRUCTIONS:
+        raise AssignmentError("instructions must be text of at most 4000 characters")
     return value
 
 

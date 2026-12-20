@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from picopg.server.submissions.git_tags import GitSubmissionTagWriter
+from picopg.server.domains.submissions.git_tags import GitSubmissionTagWriter
 
 
 def git(repository: Path, *arguments: str) -> str:
@@ -45,8 +45,8 @@ class SubmissionConsumerIsolationTest(unittest.TestCase):
     def test_one_failing_log_does_not_hold_back_other_students(self) -> None:
         from picopg.replica import ReplicatedRecord, record_id_of
         from picopg.replica.file_store import FileReplicaLogStore
-        from picopg.server.drafts.protocol import revision_log_id
-        from picopg.server.submissions.worker import SubmissionRequestConsumer
+        from picopg.server.domains.drafts.protocol import revision_log_id
+        from picopg.server.domains.submissions.worker import SubmissionRequestConsumer
 
         def append(store, log, requires, data):
             record = ReplicatedRecord(record_id_of(log, None, requires, data), log, None, requires, data)
@@ -66,7 +66,7 @@ class SubmissionConsumerIsolationTest(unittest.TestCase):
                     "revision": revision.position.to_value(),
                 })
                 logs.append(log)
-            from picopg.server.common.workers import Retry
+            from picopg.server.platform.workers import Retry
             tags = FailingFirstTags()
             consumer = SubmissionRequestConsumer(store, tuple(logs), tags)
             now = [0.0]

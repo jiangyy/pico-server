@@ -10,10 +10,10 @@ import unittest
 from http.client import HTTPConnection
 from pathlib import Path
 
-from picopg.server.app import build_server
-from picopg.server.auth.model import PrincipalAccount
-from picopg.server.playgrounds.releases import PLAYGROUND_RELEASES_LOG_ID
-from picopg.server.replication import Subscriber
+from picopg.server.bootstrap.app import build_server
+from picopg.server.domains.auth.model import PrincipalAccount
+from picopg.server.domains.content.releases import PLAYGROUND_RELEASES_LOG_ID
+from picopg.server.api.replica import Subscriber
 
 
 class EventStreamTest(unittest.TestCase):

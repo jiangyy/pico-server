@@ -11,12 +11,13 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import quote
 
-from picopg.server.app import PicoPGHttpServer
-from picopg.server.live import http as live_http
-from picopg.server.auth.model import PrincipalSession
-from picopg.server.live.service import LiveService
-from picopg.server.playgrounds.releases import PlaygroundRelease
+from picopg.server.bootstrap.app import PicoPGHttpServer
+from picopg.server.api import live as live_api
+from picopg.server.domains.auth.model import PrincipalSession
+from picopg.server.domains.live.service import LiveService
+from picopg.server.domains.content.releases import PlaygroundRelease
 from picopg.replica.file_store import FileReplicaLogStore
 
 RELEASES = (PlaygroundRelease("hanoi", "v1", "application/zip", "汉诺塔"),)
@@ -65,11 +66,11 @@ class _Stream:
 class LiveLessonTest(unittest.TestCase):
     def setUp(self) -> None:
         # 断开的连接在写心跳时才发现：测试里把心跳调快，在线变化马上就到。
-        self.heartbeat = live_http.HEARTBEAT_SECONDS
-        live_http.HEARTBEAT_SECONDS = 0.1
+        self.heartbeat = live_api.HEARTBEAT_SECONDS
+        live_api.HEARTBEAT_SECONDS = 0.1
 
     def tearDown(self) -> None:
-        live_http.HEARTBEAT_SECONDS = self.heartbeat
+        live_api.HEARTBEAT_SECONDS = self.heartbeat
 
     def test_a_lesson_relays_between_the_teacher_and_each_seat(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -84,6 +85,7 @@ class LiveLessonTest(unittest.TestCase):
             server = PicoPGHttpServer(("127.0.0.1", 0), store, "op", root / "packages", principal_sessions=sessions)
             live = server.live
             server.live = LiveService(live.runs, live.broker, server.class_rosters.directory, lambda: RELEASES)
+            server.mount()
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             host, port = server.server_address
@@ -192,8 +194,8 @@ class SharedLessonTest(unittest.TestCase):
     """全班看同一份 Lesson：同一版、只有老师能写、晚来和重连的拿到此刻的样子。"""
 
     def setUp(self) -> None:
-        self.heartbeat = live_http.HEARTBEAT_SECONDS
-        live_http.HEARTBEAT_SECONDS = 0.1
+        self.heartbeat = live_api.HEARTBEAT_SECONDS
+        live_api.HEARTBEAT_SECONDS = 0.1
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
@@ -209,7 +211,7 @@ class SharedLessonTest(unittest.TestCase):
         self.server.class_rosters.replace("c2", ["t2"], ["s3"])
 
     def tearDown(self) -> None:
-        live_http.HEARTBEAT_SECONDS = self.heartbeat
+        live_api.HEARTBEAT_SECONDS = self.heartbeat
         for stream in self.streams:
             stream.close()
         self.server.shutdown()
@@ -428,8 +430,8 @@ class SharedLessonTest(unittest.TestCase):
         self.assertEqual(self.stream(run, "s2").next()["view"]["parts"], paused)
 
     def test_showcase_blocks_personal_reports_and_collection_until_ended(self) -> None:
-        from picopg.server.live.broker import Seat
-        from picopg.server.live.runs import LessonError
+        from picopg.server.domains.live.broker import Seat
+        from picopg.server.domains.live.runs import LessonError
         views = self.server.live.views
         run = self.open()
         seat = Seat("s1", "laptop")
@@ -467,8 +469,8 @@ class SharedLessonTest(unittest.TestCase):
         self.assertEqual(self.write(run, token, 1, {"place": {"slide": "q"}, "showcase": {"author": "s1", "view": view}})[0], 200)
 
     def test_device_control_is_private_and_survives_takeover(self) -> None:
-        from picopg.server.live.broker import Seat
-        from picopg.server.live.runs import LessonError
+        from picopg.server.domains.live.broker import Seat
+        from picopg.server.domains.live.runs import LessonError
         views = self.server.live.views
         run = self.open()
         a, b = Seat("s1", "laptop"), Seat("s1", "phone")
@@ -490,8 +492,8 @@ class SharedLessonTest(unittest.TestCase):
         self.assertEqual(views.observe(run, (a,), 0, None)["seats"][0]["states"]["scope"], state)
 
     def test_reports_are_isolated_per_replica(self) -> None:
-        from picopg.server.live.broker import Seat
-        from picopg.server.live.view import StaleConnection
+        from picopg.server.domains.live.broker import Seat
+        from picopg.server.domains.live.stage import StaleConnection
         views = self.server.live.views
         run = self.open()
         a, b = Seat("s1", "laptop"), Seat("s1", "phone")
@@ -530,9 +532,12 @@ class SharedLessonTest(unittest.TestCase):
         for bad in ("", " ", None, 3, "x" * 65):
             self.assertEqual(send(bad)[0], 400)
         resolve = dict(seat=dict(principalId="s1", replicaId="laptop"), hand="one")
-        for route, data in (("resolve", resolve), ("work", {}), ("collect", {"all": True, "slide": "p"})):
+        for route, data in (("resolve", resolve), ("collect", {"all": True, "slide": "p"}), ("collect", {})):
             for token in ("s1", "s2", "t2"):
                 self.assertIn(self.call(teacher + route, token, "POST", data)[0], (403, 404))
+        for route in ("work", "work/design", "work/sha256%3A0/entries/0"):
+            for token in ("s1", "s2", "t2"):
+                self.assertEqual(self.call(teacher + route, token)[0], 404)
         self.assertEqual(self.call(teacher + "resolve", "t1", "POST", resolve)[0], 200)
         self.assertEqual(stream.next()["hand"], {"raised": None, "resolved": "one"}, "the student hears it without asking")
         self.assertEqual(send("one")[1], {"raised": None, "resolved": "one"}, "a late copy does not raise it again")
@@ -542,15 +547,15 @@ class SharedLessonTest(unittest.TestCase):
         self.assertEqual(send("one")[1]["raised"], "two", "a copy of the first that comes last does not take its place")
 
     def test_a_picture_that_starts_over_never_reuses_a_version(self) -> None:
-        from picopg.server.live.view import LessonViews
-        from picopg.server.live.broker import Seat
+        from picopg.server.domains.live.stage import LessonViews
+        from picopg.server.domains.live.broker import Seat
         before, after = LessonViews(), LessonViews()
         for views, slide in ((before, "old"), (after, "new")):
             views.write("r", views.claim("r"), 1, {"place": {"slide": slide}})
         known = before.observe("r", (), 0, None)["version"]
         self.assertEqual(before.observe("r", (), 0, known)["teacher"], {})
         self.assertEqual(after.observe("r", (), 0, known)["teacher"], {"place": {"slide": "new"}})
-        from picopg.server.live.runs import LessonError
+        from picopg.server.domains.live.runs import LessonError
         seat = Seat("s1", "laptop")
         body = dict(connection=after.connect("r", seat), version=known, slide="new", seq=1, whole=True, states={})
         for version in (known, 1, None, after.mark("r", 2), after.mark("r", 1) + "x"):
@@ -560,7 +565,7 @@ class SharedLessonTest(unittest.TestCase):
 
     def collecting(self, seats: int = 1):
         """一个开放了的实验和几台设备；answer 让一台设备照收到的要求交出一份。"""
-        from picopg.server.live.broker import Seat
+        from picopg.server.domains.live.broker import Seat
         run = self.open()
         views = self.server.live.views
         presenter = self.claim(run)["presenter"]
@@ -587,8 +592,8 @@ class SharedLessonTest(unittest.TestCase):
 
     def test_collection_requests_fresh_work_beyond_the_visible_page(self) -> None:
         from concurrent.futures import ThreadPoolExecutor
-        from picopg.server.live.evidence import Collections
-        from picopg.server.live.runs import LessonError
+        from picopg.server.domains.live.evidence import Collections
+        from picopg.server.domains.live.runs import LessonError
         run, views, _, _, seats, report, asked = self.collecting(6)
         lesson = self.server.live.runs.get(run)
         views.observe(run, tuple(seats), 0, None)
@@ -616,7 +621,7 @@ class SharedLessonTest(unittest.TestCase):
                 self.assertEqual(saved["teacher"], {"place": {"slide": "p"}, "p/other/v": "background"})
 
     def test_work_collected_before_entries_had_their_own_background_still_opens(self) -> None:
-        from picopg.server.live.evidence import Collections
+        from picopg.server.domains.live.evidence import Collections
         run = self.open()
         lesson = self.server.live.runs.get(run)
         work = self.server.live.work
@@ -634,13 +639,18 @@ class SharedLessonTest(unittest.TestCase):
         ]})
         stored = {path: path.read_bytes() for path in work.index.parent.rglob("*") if path.is_file()}
         base = f"/api/v1/teacher/lessons/{run}/work"
-        batches = self.call(base, "t1", "POST", {})[1]["batches"]
+        batches = self.call(base, "t1")[1]["batches"]
         self.assertEqual([batch["id"] for batch in batches], [new["id"], old_id])
         self.assertEqual(batches[1], {**old, "id": old_id})
         for index, name in enumerate(("s1", "s2")):
-            self.assertEqual(self.call(base, "t1", "POST", {"id": old_id, "index": index}),
+            self.assertEqual(self.call(f"{base}/{quote(old_id)}/entries/{index}", "t1"),
                              (200, {"teacher": shared, "scopes": {"scope": {"p/item/value": name}}}))
-        self.assertEqual(self.call(base, "t1", "POST", {"id": new["id"], "index": 0})[1]["teacher"]["p/other/v"], "own")
+        self.assertEqual(self.call(f"{base}/{quote(new['id'])}/entries/0", "t1")[1]["teacher"]["p/other/v"], "own")
+        self.assertEqual(self.call(f"{base}/design", "t1"), self.call(f"/api/v1/live/{run}/design", "s1"))
+        for wrong in ("2", "-1", "x", "\u0661"):
+            self.assertEqual(self.call(f"{base}/{quote(old_id)}/entries/{quote(wrong)}", "t1")[1]["error"]["code"], "lesson.invalid")
+        self.assertEqual(self.call(f"{base}/sha256%3A{'0' * 64}/entries/0", "t1")[1]["error"]["code"], "lesson.missing")
+        self.assertEqual(self.call(base, "t1", "POST", {})[0], 405, "reading is a GET")
         self.assertEqual(Collections(work.index.parent).read(lesson, old_id, 0)["teacher"], shared, "also after a restart")
         self.assertEqual({path: path.read_bytes() for path in work.index.parent.rglob("*") if path.is_file()}, stored, "reading rewrites nothing")
 

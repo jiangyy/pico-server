@@ -40,10 +40,3 @@ class LoginLimiter:
         if not recent:
             del self._seen[address]
         return len(recent)
-
-
-def client_address(handler) -> str:
-    """直连时是对端地址；在本机的 nginx 后面时取它转来的 X-Real-IP（只信来自本机的这个头）。"""
-    peer = handler.client_address[0]
-    forwarded = handler.headers.get("X-Real-IP")
-    return forwarded.strip() if forwarded and peer in ("127.0.0.1", "::1") else peer

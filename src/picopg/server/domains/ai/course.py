@@ -75,6 +75,8 @@ class CourseSkillRepository:
 
 
 class OneSkill:
+    """离线评测用：只有一份课程 skill，不管问哪门课都给它。"""
+
     def __init__(self, skill: dict[str, object]) -> None:
         self.skill = skill
 
@@ -83,6 +85,8 @@ class OneSkill:
 
 
 class SkillTable:
+    """测试与离线工具用：按课程 id 给出 skill，没有的课和没配置一样。"""
+
     def __init__(self, skills: dict[str, dict[str, object]]) -> None:
         self.skills = skills
 

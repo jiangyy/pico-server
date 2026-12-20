@@ -9,10 +9,10 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from picopg.server.ai.agent import load_teaching
-from picopg.server.ai.prompts_loader import load_prompt
-from picopg.server.lessons.index import LessonIndex
-from picopg.server.playgrounds.releases import PlaygroundRelease
+from picopg.server.domains.ai.agent import load_teaching
+from picopg.server.domains.ai.prompts_loader import load_prompt
+from picopg.server.domains.content.lessons import LessonIndex
+from picopg.server.domains.content.releases import PlaygroundRelease
 
 
 class StartupResourceTest(unittest.TestCase):

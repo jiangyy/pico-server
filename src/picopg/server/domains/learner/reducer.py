@@ -1,4 +1,8 @@
-"""Pure learning-evidence reducer and spaced-repetition due schedule."""
+"""学生画像：对学习证据的纯函数汇总。规则确定、可以随时重算，不调用模型。
+
+证据只记发生了什么；这里按知识地图把它们汇总到概念上。强证据（练习批改、回答判定、预测题）决定掌握状态，
+弱证据（看过讲稿、提过问题）只说明接触过。概念 id 从不复用，所以旧证据按地图的 migrations 换算到现在的 id。
+"""
 
 from __future__ import annotations
 
@@ -16,9 +20,11 @@ from picopg.server.domains.learner.concepts import (
 )
 from picopg.server.platform.validation import client_instant, is_int
 
+# 掌握后的复习间隔（天）：每多通过一次，间隔拉长一档。
 REVIEW_DAYS = (1, 3, 7, 14, 30)
 MISCONCEPTIONS_KEPT = 8
 OPEN_KEPT = 3
+# 累加器的上限：每个概念最近几次强证据、记住的讲稿步骤、在跟踪的练习、给老师看的交互。
 OUTCOMES_KEPT = 10
 STEPS_KEPT = 200
 OPEN_TRACKED = 50
@@ -48,15 +54,21 @@ class _Concept:
     answers: Counter[str] = field(default_factory=Counter)
     predicted: int = 0
     predicted_right: int = 0
+    # 最近几次 AI 判定与预测题的结论，按时间排列：(时间, 结论)。只留最近 OUTCOMES_KEPT 条；它们只能说明不牢，不能说明学会。
     outcomes: list[tuple[str, str]] = field(default_factory=list)
     misconceptions: Counter[str] = field(default_factory=Counter)
+    # 助教在这个概念上带过的卡点：学生解开了（resolved），还是助教转去讲别的了（superseded）。
     coached: Counter[str] = field(default_factory=Counter)
+    # 每门课第一次与最近一次暴露这个卡点；跨设备乱序到达时仍按事实时间比较。
     encounters: dict[str, tuple[EventKey, EventKey]] = field(default_factory=dict)
+    # 每门课第一次与最近一次经课程判定做对；助教没在那门课里教过它、且晚于别处的卡点，才算“自己会了”。
     solved: dict[str, tuple[EventKey, EventKey]] = field(default_factory=dict)
+    # 最近三次助教介入；完整计数仍在 coached。
     teaching: list[tuple[EventKey, dict[str, object]]] = field(default_factory=list)
     first_taught: tuple[EventKey, str] | None = None
 
     def outcome(self, verdict: str, at: str | None) -> None:
+        # 多台设备的证据到达顺序不定：按时间插入，同一时间的保持到达顺序。
         insort(self.outcomes, (at or "", verdict), key=lambda item: item[0])
         del self.outcomes[:-OUTCOMES_KEPT]
 
@@ -74,7 +86,10 @@ class _Concept:
 
 
 class Learner:
-    """一个学生的画像累加器：证据一条条喂进来，占用的内存有上限，随时可以取出画像。"""
+    """一个学生的画像累加器：证据一条条喂进来，占用的内存有上限，随时可以取出画像。
+
+    同一台设备的证据要按日志顺序喂（讲稿步骤与随后的提问、练习的布置与批改有先后）；不同设备之间的先后无关。
+    """
 
     def __init__(self, knowledge: Mapping[str, object] | None) -> None:
         self.concepts = Concepts(knowledge)
@@ -109,6 +124,7 @@ class Learner:
         data = payload.get("data")
         if not isinstance(data, Mapping):
             return
+        # 设备写的时间：规范成固定宽度的 UTC，之后的比较、排序与复习时间都按它；格式不对就当没有时间。
         at = client_instant(record.get("recordedAt"))
         self.last_active = max(self.last_active or "", at or "") or None
         subject = record.get("subject") if isinstance(record.get("subject"), Mapping) else {}
@@ -139,6 +155,7 @@ class Learner:
                 item.outcome("pass" if data["correct"] else "fail", at)
         elif kind == "ai.question":
             self.counts["explains" if data.get("explain") is True else "questions"] += 1
+            # 讲稿正在讲的那一步说明问题在问什么；不在讲稿里时按学生的原话对应概念。
             where = data.get("script") if isinstance(data.get("script"), Mapping) else None
             context = (
                 self.steps.get((session, str(where.get("id")), _int(where.get("step"))))
@@ -171,6 +188,7 @@ class Learner:
         elif kind == "coach.lacks" and isinstance(data.get("lacks"), (list, tuple)):
             self._feed_lacks(data["lacks"], course, key)
         elif kind == "problem.ended" and data.get("outcome") in ("solved", "unfinished"):
+            # 助教的收尾只说这道题结束了、经过如何；做对没做对以课程在学生运行上给的判定为准（run.finished）。
             self._ended(course, key, _problem(data, course, at))
         elif kind == "run.finished":
             error = data.get("error")
@@ -180,6 +198,7 @@ class Learner:
                 and isinstance(error.get("type"), str)
             ):
                 self.errors[error["type"]] += 1
+            # 课程自己的判定，学生在自己的代码上跑出来的；不管有没有 AI 在场。
             if data.get("solved") is True:
                 self._solved(course, key)
                 self._ended(course, key, {"course": course, "at": at, "outcome": "solved"})
@@ -232,6 +251,7 @@ class Learner:
                 self.state(concept).encounter(course, key)
 
     def _ended(self, course: str, key: EventKey, problem: dict[str, object]) -> None:
+        """每门课只留时间最晚的那次结束：晚到的旧记录不会把做对的题重新打开。"""
         current = self.problems.get(course)
         if current is None or key > current[0]:
             self.problems[course] = (key, problem)
@@ -335,6 +355,7 @@ class Learner:
         }
 
     def recent(self, limit: int) -> list[dict[str, object]]:
+        """学生主动的交互，最近的在前。"""
         return list(reversed(self.activity))[:limit]
 
 
@@ -342,6 +363,7 @@ def profile_of(
     evidence: Iterable[Mapping[str, object]],
     knowledge: Mapping[str, object] | None,
 ) -> dict[str, object]:
+    """evidence 是 learning.evidence.recorded 记录；同一台设备的按日志顺序。"""
     learner = Learner(knowledge)
     for record in evidence:
         learner.feed(record)
@@ -369,6 +391,7 @@ def _row(
         or any(count >= 2 for count in item.misconceptions.values())
     ):
         status = "shaky"
+    # 掌握只有一个来源：经课程判定独立做对，且晚于最近一次卡点。AI 的判定是模型的话，只能让它变不牢。
     elif independent:
         status = "solid"
     else:
@@ -395,6 +418,7 @@ def _row(
     if times:
         row["lastPracticed"] = times[-1]
     if status == "solid":
+        # 复习间隔看在几门课里独立用对过：用对的课越多，隔得越久；从最近一次算起。
         days = REVIEW_DAYS[min(len(independent) - 1, len(REVIEW_DAYS) - 1)]
         latest = max(independent)[0]
         row["reviewDue"] = client_instant((_parse(latest) + timedelta(days=days)).isoformat())
@@ -404,6 +428,10 @@ def _row(
 def _process_state(
     item: _Concept,
 ) -> tuple[str | None, tuple[EventKey, str] | None, list[EventKey]]:
+    """过程状态、第一次学会的锚点，以及独立做对的时间（每门课最近一次）。
+
+    独立做对：课程判定做对，助教在那门课里没在这个概念上开过口，并且晚于别的课里最近一次卡点；从没卡过的，做对就算。
+    """
     latest = max((last for _, last in item.encounters.values()), default=None)
     independent = [
         (last, course)

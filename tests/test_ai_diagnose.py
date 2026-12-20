@@ -8,13 +8,13 @@ import unittest
 from pathlib import Path
 
 from picopg.replica.file_store import FileReplicaLogStore
-from picopg.server.ai.access import AiAccess
-from picopg.server.app import PicoPGHttpServer
-from picopg.server.auth.model import PrincipalSession
+from picopg.server.domains.ai.access import AiAccess
+from picopg.server.bootstrap.app import PicoPGHttpServer
+from picopg.server.domains.auth.model import PrincipalSession
 
-from picopg.server.ai.course import SkillTable
-from picopg.server.ai.diagnose import VERSION, CourseDiagnoseService, diagnose_request
-from picopg.server.ai.model import CourseAiError
+from picopg.server.domains.ai.course import SkillTable
+from picopg.server.domains.ai.diagnose import VERSION, CourseDiagnoseService, diagnose_request
+from picopg.server.domains.ai.model import CourseAiError
 from tests.ai_route import ANSWER, answered, envelope
 
 SKILL = {"course": "hanoi", "actions": [], "concepts": ["recursion", "while"], "rules": "盘子只能顺时针搬到下一根柱子。"}

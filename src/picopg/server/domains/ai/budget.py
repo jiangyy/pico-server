@@ -13,7 +13,7 @@ __all__ = ["AiBudget", "AiLimited", "current_background", "current_principal"]
 
 
 class AiLimited(Exception):
-    """超出了这个人每小时的调用数，或全站当天的 token 上限。"""
+    """超出了这个人每小时的调用数，或全站当天的 token 上限。不是模型失败：不换下一个模型重试。"""
 
 
 class AiBudget:
@@ -31,6 +31,7 @@ class AiBudget:
         ):
             raise ValueError("background AI budget must be between 0 and per_hour")
         self.per_hour = per_hour
+        # 省略时后台最多用每小时额度的 2/3，至少留 1/3 给学生主动提问。
         self.background_per_hour = (
             (per_hour * 2) // 3 if background_per_hour is None else background_per_hour
         )
@@ -42,6 +43,7 @@ class AiBudget:
         self.lock = threading.Lock()
 
     def admit(self, principal_id: str, *, background: bool = False) -> bool:
+        """一次模型请求（一问一答或 agent 的一步）；超出时不发给模型。"""
         now = self.clock()
         limit = self.background_per_hour if background else self.per_hour
         with self.lock:
@@ -51,6 +53,7 @@ class AiBudget:
             recent = self.requests.setdefault(principal_id, deque())
             while recent and now - recent[0] >= 3600:
                 recent.popleft()
+            # 一小时没用过的人不留条目，表的大小随在用的人数，而不是随所有用过的人。
             for idle in [
                 key
                 for key, calls in self.requests.items()
@@ -63,6 +66,7 @@ class AiBudget:
             return True
 
     def charge(self) -> None:
+        """一次模型调用之前：按当前请求的身份放行，不放行就抛 AiLimited。没有身份的（离线评测）记在同一个桶里。"""
         if not self.admit(current_principal.get() or "-", background=current_background.get()):
             raise AiLimited("AI request limit reached; try again later")
 

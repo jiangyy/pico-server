@@ -8,8 +8,8 @@ import unittest
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from picopg.server.ai.budget import AiBudget, AiLimited
-from picopg.server.ai.model import ClientGone, CourseAiError, DshModel, client_gone
+from picopg.server.domains.ai.budget import AiBudget, AiLimited
+from picopg.server.domains.ai.model import ClientGone, CourseAiError, DshModel, client_gone
 
 ASK = [{"role": "system", "content": "诊断"}, {"role": "user", "content": "x" * 300}]
 TASK = {"system": "助教", "messages": [{"role": "user", "content": "q"}], "tools": [], "steps": 12, "thinking": "off"}

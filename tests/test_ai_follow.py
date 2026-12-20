@@ -8,12 +8,12 @@ import unittest
 from pathlib import Path
 
 from picopg.replica.file_store import FileReplicaLogStore
-from picopg.server.ai.access import AiAccess
-from picopg.server.ai.course import OneSkill
-from picopg.server.ai.follow import VERSION, CourseFollowService, follow_request
-from picopg.server.ai.model import CourseAiError
-from picopg.server.app import PicoPGHttpServer
-from picopg.server.auth.model import PrincipalSession
+from picopg.server.domains.ai.access import AiAccess
+from picopg.server.domains.ai.course import OneSkill
+from picopg.server.domains.ai.follow import VERSION, CourseFollowService, follow_request
+from picopg.server.domains.ai.model import CourseAiError
+from picopg.server.bootstrap.app import PicoPGHttpServer
+from picopg.server.domains.auth.model import PrincipalSession
 from tests.ai_route import ANSWER, answered, envelope
 
 SKILL = {"course": "hanoi", "teaches": "把搬盘子拆成更小的同类任务。", "concepts": ["recursion"], "rules": "只能顺时针搬。"}

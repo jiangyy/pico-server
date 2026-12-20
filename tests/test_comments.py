@@ -20,8 +20,8 @@ from pathlib import Path
 from urllib.parse import quote
 
 
-from picopg.server.app import PicoPGHttpServer
-from picopg.server.review.comments import comment_log_id
+from picopg.server.bootstrap.app import PicoPGHttpServer
+from picopg.server.domains.review.comments import comment_log_id
 from picopg.replica.file_store import FileReplicaLogStore
 
 
@@ -76,7 +76,7 @@ def _comments(base_url: str) -> None:
     route = quote(log_id, safe="")
 
     status, created = _call(
-        f"{base_url}/api/v1/principals/user/drafts/lesson/comments",
+        f"{base_url}/api/v1/operator/principals/user/drafts/lesson/comments",
         method="POST",
         body={"author": "teacher", "text": "try a loop here"},
     )
@@ -85,7 +85,7 @@ def _comments(base_url: str) -> None:
     _expect(first["logId"] == log_id, f"comment landed in {first['logId']}")
 
     status, _ = _call(
-        f"{base_url}/api/v1/principals/user/drafts/lesson/comments",
+        f"{base_url}/api/v1/operator/principals/user/drafts/lesson/comments",
         method="POST",
         body={"author": "teacher", "text": "second"},
     )
@@ -101,7 +101,7 @@ def _comments(base_url: str) -> None:
     _expect(records[0]["requires"] == [], "comments must not depend on Replica Logs")
 
     status, invalid = _call(
-        f"{base_url}/api/v1/principals/user/drafts/lesson/comments",
+        f"{base_url}/api/v1/operator/principals/user/drafts/lesson/comments",
         method="POST",
         body={"author": "teacher", "text": "   "},
     )
@@ -109,7 +109,7 @@ def _comments(base_url: str) -> None:
     _expect(invalid["error"]["code"] == "comment.invalid", "comment error code changed")
 
     status, _ = _call(
-        f"{base_url}/api/v1/principals/user/drafts/lesson/comments",
+        f"{base_url}/api/v1/operator/principals/user/drafts/lesson/comments",
         method="POST",
         body={"author": "teacher", "text": "nope"},
         token="client-token",

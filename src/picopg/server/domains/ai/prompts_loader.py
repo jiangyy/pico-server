@@ -10,6 +10,7 @@ _NAME = re.compile(r"[a-z0-9][a-z0-9.-]{0,62}")
 
 
 def load_prompt(version: str, variable: str) -> str:
+    """版本名只能是简单的名字（不能带路径）；名字不对或文件不存在都是配置错误，报出变量名与取值。"""
     if _NAME.fullmatch(version) is None:
         raise ValueError(f"{variable}={version!r} is not a prompt name")
     try:

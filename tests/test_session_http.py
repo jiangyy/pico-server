@@ -7,8 +7,8 @@ import unittest
 from http.client import HTTPConnection
 from pathlib import Path
 
-from picopg.server.app import build_server
-from picopg.server.auth.model import PrincipalAccount
+from picopg.server.bootstrap.app import build_server
+from picopg.server.domains.auth.model import PrincipalAccount
 
 
 def _request(
@@ -87,11 +87,12 @@ class SessionHttpTest(unittest.TestCase):
                 _stop(server, thread)
 
     def test_repeated_wrong_access_codes_are_slowed_down(self) -> None:
-        from picopg.server.auth.limiter import LoginLimiter
+        from picopg.server.domains.auth.limiter import LoginLimiter
         with tempfile.TemporaryDirectory() as temporary:
             server, thread = _start(Path(temporary))
             now = [0.0]
             server.login_limiter = LoginLimiter(failures=3, window=60, clock=lambda: now[0])
+            server.mount()
             try:
                 for _ in range(3):
                     assert _request(server, "POST", "/api/v1/session", value={"accessCode": "guess"})[0] == 401

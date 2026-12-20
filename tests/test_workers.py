@@ -6,25 +6,25 @@ from pathlib import Path
 
 from picopg.replica import Position, ReplicatedRecord, record_id_of
 from picopg.replica.file_store import FileReplicaLogStore
-from picopg.server.auth.model import (
+from picopg.server.domains.auth.model import (
     PrincipalLogAuthorization,
     PrincipalSession,
     StaticReplicaDirectory,
 )
-from picopg.server.drafts.authority import DraftAuthority
-from picopg.server.drafts.protocol import (
+from picopg.server.domains.drafts.authority import DraftAuthority
+from picopg.server.domains.drafts.protocol import (
     DraftLogRule,
     decision_log_id,
     request_log_id,
     revision_log_id,
 )
-from picopg.server.drafts.worker import DraftRequestConsumer
-from picopg.server.playgrounds.releases import PlaygroundLogRule
-from picopg.server.submissions.logs import (
+from picopg.server.domains.drafts.worker import DraftRequestConsumer
+from picopg.server.domains.content.releases import PlaygroundLogRule
+from picopg.server.domains.submissions.logs import (
     SubmissionLogRule,
     result_log as submission_result_log,
 )
-from picopg.server.submissions.worker import SubmissionRequestConsumer
+from picopg.server.domains.submissions.worker import SubmissionRequestConsumer
 
 
 def record(

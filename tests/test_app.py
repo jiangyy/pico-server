@@ -16,10 +16,10 @@ import zipfile
 from pathlib import Path
 
 
-from picopg.server.app import build_server
-from picopg.server.app import PicoPGHttpServer
-from picopg.server.playgrounds.releases import PLAYGROUND_RELEASES_LOG_ID
-from picopg.server.playgrounds.packages import PackageInfo
+from picopg.server.bootstrap.app import build_server
+from picopg.server.bootstrap.app import PicoPGHttpServer
+from picopg.server.domains.content.releases import PLAYGROUND_RELEASES_LOG_ID
+from picopg.server.domains.content.packages import PackageInfo
 from picopg.replica.file_store import FileReplicaLogStore
 
 

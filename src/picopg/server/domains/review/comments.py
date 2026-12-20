@@ -1,4 +1,8 @@
-"""Server-owned review comments for a Draft."""
+"""Server-owned review comments for a Draft.
+
+The comment Log carries facts the Server produces for a user to read; Clients never
+append to it. One Log per Draft, so read grants stay per Draft like the Decision Log.
+"""
 
 from __future__ import annotations
 
@@ -24,6 +28,7 @@ from picopg.server.platform.validation import (
 )
 
 COMMENT_KIND = "comment.added"
+#: note 旁注、strike 划掉、underline 波浪线、suggest 建议改写、praise 表扬；和客户端的 ReviewCommentKind 一致。
 REVIEW_KINDS = frozenset(("note", "strike", "underline", "suggest", "praise"))
 MAX_QUOTE = 4_000
 MAX_REPLACEMENT = 4_000
@@ -51,12 +56,15 @@ class Comment:
     submission_id: str | None = None
     submission_request: Position | None = None
     revision: Position | None = None
+    # 评语写下的服务端时间；这个字段加入之前的旧评语没有。
     created_at: str | None = None
+    # 批在代码上的意见：类型、批在哪段代码上、建议的写法；总评三者都没有。
     kind: str | None = None
     anchor: Mapping[str, object] | None = None
     replacement: str | None = None
 
     def review_value(self) -> dict[str, object]:
+        """客户端读的那几项：作者、正文、时间，以及批在代码上的类型、锚点和建议写法。"""
         value: dict[str, object] = {"author": self.author, "text": self.text}
         if self.created_at is not None:
             value["createdAt"] = self.created_at
@@ -98,6 +106,7 @@ class CommentPublisher:
         revision: Position,
         review: Mapping[str, object] | None = None,
     ) -> Position:
+        """review 是批在代码上的那几项（kind、anchor、replacement），先校验再写进记录。"""
         return self._add(
             principal_id,
             draft_id,
@@ -124,6 +133,7 @@ class CommentPublisher:
         items: tuple[Mapping[str, object], ...],
         publication: str,
     ) -> tuple[Position, ...]:
+        """一轮批改整份公开：所有批注同一次追加、同一个时刻和发布 id，学生要么一条都没看到，要么一次看到全部。"""
         principal_id = require_non_blank_text(principal_id, "principalId", error_type=CommentError)
         draft_id = _draft_id(draft_id)
         author = require_non_blank_text(author, "author", error_type=CommentError)
@@ -177,6 +187,7 @@ class CommentPublisher:
             "draftId": draft_id,
             "author": author,
             "text": text,
+            # 写入时定下、之后随记录不可变；画像的时间窗口与“最近的评语”都以它为准。
             "createdAt": self._clock(),
             **(review or {}),
         }
@@ -195,6 +206,7 @@ class CommentPublisher:
             return record.position
 
     def comments(self, principal_id: str, draft_id: str) -> tuple[Comment, ...]:
+        """Reads the Draft's comments in Log order."""
         principal_id = require_non_blank_text(principal_id, "principalId", error_type=CommentError)
         draft_id = _draft_id(draft_id)
         log_id = comment_log_id(principal_id, draft_id)
@@ -245,6 +257,7 @@ def _decode(record: ReplicatedRecord, draft_id: str) -> Comment:
 
 
 def review_fields(value: Mapping[str, object]) -> dict[str, object]:
+    """校验批在代码上的那几项，返回可以写进记录的普通 JSON；总评返回空。"""
     unknown = set(value) - {"kind", "anchor", "replacement"}
     if unknown:
         raise CommentError(f"unknown comment fields: {', '.join(sorted(unknown))}")

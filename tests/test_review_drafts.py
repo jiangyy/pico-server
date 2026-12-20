@@ -11,9 +11,9 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import quote
 
-from picopg.server.app import PicoPGHttpServer
-from picopg.server.auth.model import AuthenticatedReplica, PrincipalSession
-from picopg.server.review.drafts import draft_log_id
+from picopg.server.bootstrap.app import PicoPGHttpServer
+from picopg.server.domains.auth.model import AuthenticatedReplica, PrincipalSession
+from picopg.server.domains.review.drafts import draft_log_id
 from picopg.replica.file_store import FileReplicaLogStore
 from tests.test_class_membership import _submission
 

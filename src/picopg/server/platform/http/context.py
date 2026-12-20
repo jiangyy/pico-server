@@ -1,18 +1,26 @@
-"""HTTP exchange wrapper decoupling route handlers from BaseHTTPRequestHandler and God-server attributes."""
+"""HTTP exchange wrapper decoupling route handlers from BaseHTTPRequestHandler and the server instance."""
 
 from __future__ import annotations
 
 import json
+import queue
 import select
 import socket
-from collections.abc import Callable, Mapping
-from http.server import BaseHTTPRequestHandler
-from typing import Protocol
+import threading
+from collections.abc import Callable, Iterable
+from email.message import Message
+from typing import BinaryIO, Protocol, TypeVar
 from urllib.parse import parse_qs, urlsplit
 
-from picopg.server.platform.http.errors import ResponseSent
+from picopg.replica import InvalidReplicaData
+from picopg.replica.strict_json import strict_json_loads
+from picopg.server.platform.http.errors import HttpError
+from picopg.server.platform.http.sse import pump_sse_stream
+
+T = TypeVar("T")
 
 NO_STORE_HEADERS: tuple[tuple[str, str], ...] = (("Cache-Control", "no-store"),)
+MAX_BODY_BYTES = 4 * 1024 * 1024
 
 
 class ReplicaIdentity(Protocol):
@@ -27,20 +35,22 @@ class ReplicaIdentity(Protocol):
 
 
 class RawHttpHandler(Protocol):
+    """What an exchange needs from the request handler; routes never see it."""
+
     command: str
     path: str
-    headers: Mapping[str, str]
+    headers: Message
     client_address: tuple[str, int]
     close_connection: bool
     connection: socket.socket
+    rfile: BinaryIO
+    wfile: BinaryIO
 
-    def read_json(self) -> object: ...
-    def read_body(self, max_bytes: int | None = None) -> bytes: ...
+    def send_response(self, code: int, message: str | None = None) -> None: ...
+    def send_header(self, keyword: str, value: str) -> None: ...
+    def end_headers(self) -> None: ...
     def send_json(
-        self,
-        status: int,
-        payload: object,
-        extra_headers: tuple[tuple[str, str], ...] = (),
+        self, status: int, value: object, headers: Iterable[tuple[str, str]] = ()
     ) -> None: ...
     def error(self, status: int, code: str, message: str) -> None: ...
     def authenticated_replica(self) -> ReplicaIdentity | None: ...
@@ -50,46 +60,79 @@ class RawHttpHandler(Protocol):
 
 
 class HttpExchange:
-    """Narrow per-request facade hiding the underlying server instance from route modules."""
+    """Narrow per-request facade: everything a route may do with the request and its response."""
 
-    def __init__(self, handler: BaseHTTPRequestHandler) -> None:
+    def __init__(self, handler: RawHttpHandler) -> None:
         self._handler = handler
         split = urlsplit(handler.path)
         self.method: str = handler.command
         self.path: str = split.path
-        self.raw_query: str = split.query
-        self.query: dict[str, list[str]] = parse_qs(split.query, keep_blank_values=True)
+        self.query: dict[str, list[str]] = parse_qs(split.query)
+
+    # --- 请求 ---
 
     @property
-    def headers(self) -> Mapping[str, str]:
-        return self._handler.headers  # type: ignore[return-value]
+    def headers(self) -> Message:
+        return self._handler.headers
 
     @property
-    def client_ip(self) -> str:
-        address = getattr(self._handler, "client_address", None)
-        return str(address[0]) if address else ""
+    def client_address(self) -> str:
+        """直连时是对端地址；在本机的 nginx 后面时取它转来的 X-Real-IP（只信来自本机的这个头）。"""
+        peer = self._handler.client_address[0]
+        forwarded = self.headers.get("X-Real-IP")
+        return forwarded.strip() if forwarded and peer in ("127.0.0.1", "::1") else peer
 
-    @property
-    def raw_handler(self) -> BaseHTTPRequestHandler:
-        return self._handler
+    def query_first(self, key: str, default: str = "") -> str:
+        return self.query.get(key, [default])[0]
 
-    def query_first(self, key: str, default: str | None = None) -> str | None:
-        values = self.query.get(key)
-        return values[0] if values else default
+    def read_bytes(
+        self, limit: int = MAX_BODY_BYTES, *, too_large: str = "request.too_large"
+    ) -> bytes:
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            raise InvalidReplicaData("content-length is required")
+        try:
+            length = int(raw_length)
+        except ValueError as error:
+            raise InvalidReplicaData("content-length is invalid") from error
+        if length < 0:
+            raise InvalidReplicaData("content-length is invalid")
+        if length > limit:
+            raise HttpError(413, too_large, "request body is too large")
+        data = self._handler.rfile.read(length)
+        if len(data) != length:
+            raise InvalidReplicaData("request body ended early")
+        return data
 
     def read_json(self) -> object:
-        return self._handler.read_json()  # type: ignore[attr-defined]
+        if self.headers.get_content_type() != "application/json":
+            raise InvalidReplicaData("content-type must be application/json")
+        data = self.read_bytes()
+        try:
+            return strict_json_loads(data.decode("utf-8", errors="strict"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise InvalidReplicaData("request body is invalid JSON") from error
 
-    def read_bytes(self, max_bytes: int | None = None) -> bytes:
-        return self._handler.read_body(max_bytes)  # type: ignore[attr-defined]
+    # --- 身份 ---
+
+    def authenticated_replica(self) -> ReplicaIdentity | None:
+        return self._handler.authenticated_replica()
+
+    def operator_authorized(self) -> bool:
+        return self._handler.operator_authorized()
+
+    def cookie_token(self, name: str) -> str | None:
+        return self._handler.cookie_token(name)
+
+    def bearer_token(self) -> str | None:
+        return self._handler.bearer_token()
+
+    # --- 响应 ---
 
     def send_json(
-        self,
-        status: int,
-        payload: object,
-        headers: tuple[tuple[str, str], ...] = (),
+        self, status: int, payload: object, headers: Iterable[tuple[str, str]] = ()
     ) -> None:
-        self._handler.send_json(status, payload, headers)  # type: ignore[attr-defined]
+        self._handler.send_json(status, payload, headers)
 
     def send_no_store_json(self, status: int, payload: object) -> None:
         self.send_json(status, payload, NO_STORE_HEADERS)
@@ -99,7 +142,7 @@ class HttpExchange:
         status: int,
         body: bytes,
         content_type: str = "application/json; charset=utf-8",
-        headers: tuple[tuple[str, str], ...] = NO_STORE_HEADERS,
+        headers: Iterable[tuple[str, str]] = NO_STORE_HEADERS,
     ) -> None:
         self._handler.send_response(status)
         self._handler.send_header("Content-Type", content_type)
@@ -109,26 +152,20 @@ class HttpExchange:
         self._handler.end_headers()
         self._handler.wfile.write(body)
 
+    def send_empty(self, status: int) -> None:
+        self._handler.send_response(status)
+        self._handler.end_headers()
+
     def error(self, status: int, code: str, message: str) -> None:
-        self._handler.error(status, code, message)  # type: ignore[attr-defined]
+        self._handler.error(status, code, message)
 
     def close_without_response(self) -> None:
         self._handler.close_connection = True
 
-    def authenticated_replica(self) -> ReplicaIdentity | None:
-        return self._handler.authenticated_replica()  # type: ignore[attr-defined]
-
-    def operator_authorized(self) -> bool:
-        return bool(self._handler.operator_authorized())  # type: ignore[attr-defined]
-
-    def cookie_token(self, name: str) -> str | None:
-        return self._handler.cookie_token(name)  # type: ignore[attr-defined]
-
-    def bearer_token(self) -> str | None:
-        return self._handler.bearer_token()  # type: ignore[attr-defined]
+    # --- 长连接 ---
 
     def is_client_disconnected(self) -> bool:
-        """True if the client has closed the TCP socket after sending the request body."""
+        """请求体已经读完：连接上变得可读而读不到字节，就是客户端关了连接。"""
         connection = self._handler.connection
         try:
             readable, _, _ = select.select([connection], [], [], 0)
@@ -136,25 +173,42 @@ class HttpExchange:
         except (OSError, ValueError):
             return True
 
+    def stream_sse(
+        self,
+        events: queue.Queue[T],
+        overflowed: threading.Event,
+        *,
+        heartbeat_seconds: float,
+        render_event: Callable[[T], str | None],
+        overflow_warning: str,
+    ) -> None:
+        """Serve one event stream until the client leaves, it falls behind, or a None event ends it."""
+        pump_sse_stream(
+            self._handler,
+            events,
+            overflowed,
+            heartbeat_seconds=heartbeat_seconds,
+            render_event=render_event,
+            overflow_warning=overflow_warning,
+        )
+
     def open_ndjson_stream(self) -> Callable[[dict[str, object] | None], None]:
-        """Start an NDJSON streaming response and return a frame writer."""
+        """Start an NDJSON streaming response and return a frame writer; a None frame is a heartbeat."""
         self._handler.send_response(200)
         self._handler.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
         self._handler.send_header("Cache-Control", "no-store")
+        # nginx 默认攒满缓冲区才转发；这个头让它逐行放行。
         self._handler.send_header("X-Accel-Buffering", "no")
         self._handler.end_headers()
         self._handler.close_connection = True
 
         def write_line(frame: dict[str, object] | None) -> None:
-            encoded = (
-                b""
+            text = (
+                ""
                 if frame is None
-                else json.dumps(frame, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                else json.dumps(frame, ensure_ascii=False, separators=(",", ":"))
             )
-            self._handler.wfile.write(encoded + b"\n")
+            self._handler.wfile.write(text.encode("utf-8") + b"\n")
             self._handler.wfile.flush()
 
         return write_line
-
-    def finish_stream(self) -> None:
-        raise ResponseSent()

@@ -18,15 +18,15 @@ from pathlib import Path
 from urllib.parse import quote
 
 
-from picopg.server.app import PicoPGHttpServer
-from picopg.server.auth.model import PrincipalSession
-from picopg.server.drafts.protocol import (
+from picopg.server.bootstrap.app import PicoPGHttpServer
+from picopg.server.domains.auth.model import PrincipalSession
+from picopg.server.domains.drafts.protocol import (
     decision_log_id,
     request_log_id,
     revision_log_id,
 )
-from picopg.server.playgrounds.releases import PLAYGROUND_RELEASES_LOG_ID
-from picopg.server.submissions.logs import result_log
+from picopg.server.domains.content.releases import PLAYGROUND_RELEASES_LOG_ID
+from picopg.server.domains.submissions.logs import result_log
 from picopg.replica import Position, ReplicatedRecord, record_id_of
 from picopg.replica.file_store import FileReplicaLogStore
 

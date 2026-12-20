@@ -10,7 +10,9 @@ from picopg.server.platform.http.context import HttpExchange
 from picopg.server.platform.http.errors import HttpError
 
 RouteHandler = Callable[[HttpExchange, Mapping[str, str]], None]
-ErrorMapper = Callable[[Exception], tuple[int, str, str] | None]
+#: 状态码与错误码；写出第三项时用它代替异常自己的话（原话会泄露内部细节时）。
+ErrorRule = tuple[int, str] | tuple[int, str, str]
+ErrorMap = Mapping[type[Exception], ErrorRule]
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +42,10 @@ class _Pattern:
                 return None
         return params
 
+    @property
+    def literals(self) -> int:
+        return sum(not segment.startswith("{") for segment in self.segments)
+
 
 @dataclass(slots=True)
 class _RouteEntry:
@@ -48,75 +54,74 @@ class _RouteEntry:
 
 
 class Router:
-    """Zero-dependency declarative router for one API boundary."""
+    """Zero-dependency declarative router for one API boundary.
+
+    一张路由表只有一份错误契约：功能在这里映射自己领域的错误码，那是给客户端的契约；没映射的错误往外抛，由 HTTP 入口统一处理。
+    """
 
     def __init__(
         self,
         *,
-        error_map: Mapping[type[Exception], tuple[int, str]] | None = None,
-        error_mapper: ErrorMapper | None = None,
+        error_map: ErrorMap | None = None,
         before: Callable[[HttpExchange], None] | None = None,
     ) -> None:
-        self._entries: dict[str, _RouteEntry] = {}
-        self._error_map: dict[type[Exception], tuple[int, str]] = dict(error_map or {})
-        self._error_mapper = error_mapper
+        self._entries: list[_RouteEntry] = []
+        self._error_map: ErrorMap = dict(error_map or {})
         self._before = before
 
     def add(self, method: str, template: str, handler: RouteHandler) -> None:
-        entry = self._entries.get(template)
+        pattern = _Pattern.compile(template)
+        entry = next((item for item in self._entries if item.pattern == pattern), None)
         if entry is None:
-            entry = _RouteEntry(_Pattern.compile(template))
-            self._entries[template] = entry
+            entry = _RouteEntry(pattern)
+            self._entries.append(entry)
+            # 写死的段越多越先匹配：lessons/published/{id} 排在 lessons/{run}/design 这类模板前面，与注册顺序无关。
+            self._entries.sort(key=lambda item: item.pattern.literals, reverse=True)
         entry.methods[method.upper()] = handler
 
     def get(self, template: str, handler: RouteHandler) -> None:
         self.add("GET", template, handler)
 
+    def head(self, template: str, handler: RouteHandler) -> None:
+        self.add("HEAD", template, handler)
+
     def post(self, template: str, handler: RouteHandler) -> None:
         self.add("POST", template, handler)
-
-    def put(self, template: str, handler: RouteHandler) -> None:
-        self.add("PUT", template, handler)
 
     def delete(self, template: str, handler: RouteHandler) -> None:
         self.add("DELETE", template, handler)
 
     def dispatch(self, exchange: HttpExchange) -> bool:
-        matched_methods: dict[str, RouteHandler] | None = None
-        matched_params: dict[str, str] | None = None
-        for entry in self._entries.values():
-            params = entry.pattern.match(exchange.path)
-            if params is not None:
-                matched_methods = entry.methods
-                matched_params = params
-                break
-        if matched_methods is None or matched_params is None:
+        """Serve the request if a template matches its path; False leaves it to the next router."""
+        found = self._match(exchange.path)
+        if found is None:
             return False
-
+        methods, params = found
         try:
             if self._before is not None:
                 self._before(exchange)
-            handler = matched_methods.get(exchange.method.upper())
+            handler = methods.get(exchange.method.upper())
             if handler is None:
-                exchange.error(405, "method.not_allowed", "method not allowed")
-                return True
-            handler(exchange, matched_params)
+                raise HttpError(405, "method.not_allowed", "method not allowed")
+            handler(exchange, params)
         except HttpError as error:
             exchange.error(error.status, error.code, error.message)
         except Exception as error:
-            mapped = self._resolve_error(error)
-            if mapped is None:
+            rule = self._rule_for(error)
+            if rule is None:
                 raise
-            status, code, message = mapped
-            exchange.error(status, code, message)
+            exchange.error(rule[0], rule[1], rule[2] if len(rule) == 3 else str(error))
         return True
 
-    def _resolve_error(self, error: Exception) -> tuple[int, str, str] | None:
-        if self._error_mapper is not None:
-            custom = self._error_mapper(error)
-            if custom is not None:
-                return custom
-        for cls, (status, code) in self._error_map.items():
-            if isinstance(error, cls):
-                return status, code, str(error)
+    def _match(self, path: str) -> tuple[dict[str, RouteHandler], dict[str, str]] | None:
+        for entry in self._entries:
+            params = entry.pattern.match(path)
+            if params is not None:
+                return entry.methods, params
         return None
+
+    def _rule_for(self, error: Exception) -> ErrorRule | None:
+        """最具体的那个类说了算，映射表里谁先谁后都一样。"""
+        return next(
+            (self._error_map[cls] for cls in type(error).__mro__ if cls in self._error_map), None
+        )

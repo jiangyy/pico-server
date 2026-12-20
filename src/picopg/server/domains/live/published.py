@@ -1,4 +1,8 @@
-"""Lessons a teacher has published: the version each one is at now, kept in a Log no client replicates."""
+"""Lessons a teacher has published: the version each one is at now, kept in a Log no client replicates.
+
+The package holds the teacher's own copy, speaker notes included, so only that teacher reads it here.
+A class never reads it: starting a lesson stores the class's own version, without the notes.
+"""
 
 from __future__ import annotations
 
@@ -52,6 +56,7 @@ class PublishedLessons:
         self._clock = clock
 
     def of(self, teacher: str) -> tuple[PublishedLesson, ...]:
+        """每节课最新的一版，新发布的在前；撤下的不在里面。"""
         found: dict[str, PublishedLesson] = {}
         for record in read_all(self._store, _log_id(teacher)):
             data = record.data
@@ -74,6 +79,7 @@ class PublishedLessons:
     def publish(
         self, teacher: str, package: Mapping[str, object], replaces: object
     ) -> PublishedLesson:
+        """replaces 是老师看到的、这节课此刻的版本，还没发布过是 None。"""
         read = read_package(package)
         current = next((item for item in self.of(teacher) if item.lesson_id == read.lesson_id), None)
         if current is not None and current.version_id == read.version_id:

@@ -1,14 +1,16 @@
-"""做对之后的复盘：思路判断、更干净写法、数学抽象与分步讲解。"""
+"""做对之后的复盘：客户端发来学生做对的代码和代码跑出来的事实（对拍、极端用例），请模型写思路判断、
+按他思路更干净的写法、数学抽象与更好的解法，以及边讲边写出代码的讲解（lectures）。代码由客户端运行验证，不过就把结果发回来重写。
+提示词是带版本号的文件 prompts/debrief-v<N>.md。
+"""
 
 from __future__ import annotations
 
 import json
 import os
 import re
-from pathlib import Path
 from typing import Protocol
 
-from picopg.server.domains.ai.course import CourseSkills, OneSkill, read_optional_skill
+from picopg.server.domains.ai.course import CourseSkills, read_optional_skill
 from picopg.server.domains.ai.model import Model
 from picopg.server.domains.ai.pipeline import (
     extract_json_object,
@@ -45,6 +47,7 @@ class CourseDebriefService:
         request: dict[str, object],
         learner: dict[str, object] | None = None,
     ) -> dict[str, object]:
+        """request：source 他做对的代码，facts 题目和代码算出的事实，reference 参考解或 null，rejected 上一版没验证过的代码和运行结果。"""
         skill = read_optional_skill(self.skills, playground_id, version_id)
         parts = [
             f"## 课程规则\n{skill['rules']}" if isinstance(skill.get("rules"), str) else None,
@@ -79,6 +82,7 @@ class CourseDebriefService:
             debrief, hard_problems = _debrief(content)
             if hard_problems:
                 return debrief, hard_problems
+            # 讲得太快只请它改一次：第二次仍然一句写一大段，照样可以讲。
             if round_index == 0:
                 return debrief, _pace(debrief["lectures"], str(request["source"]))  # type: ignore[arg-type]
             return debrief, []
@@ -119,6 +123,7 @@ def _debrief(content: str) -> tuple[dict[str, object], list[str]]:
 
 
 def _lectures(value: object) -> tuple[list[dict[str, object]], list[str]]:
+    """每份 { title, steps: [{ title, beats: [{ say, write? }] }] }，要写出代码；最后写出的那版是完整解法。"""
     if not isinstance(value, list) or not 1 <= len(value) <= 2:
         return [], ["lectures 要有 1–2 份讲解"]
     lectures: list[dict[str, object]] = []
@@ -160,6 +165,8 @@ def _lectures(value: object) -> tuple[list[dict[str, object]], list[str]]:
                 ],
             })
         else:
+            # 最后写出的代码要是完整解法；模型常在写完代码后再补一句解释（提示词也让它讲为什么），
+            # 那句不改代码，所以这里只查整份讲解写没写过代码，解法对不对由客户端跑用例来验。
             if not any("write" in beat for step in shaped for beat in step["beats"]):
                 problems.append(f"第 {number} 份讲解要写出代码（write）")
             lectures.append({"title": lecture["title"], "steps": shaped})
@@ -167,6 +174,7 @@ def _lectures(value: object) -> tuple[list[dict[str, object]], list[str]]:
 
 
 def _pace(lectures: list[dict[str, object]], source: str) -> list[str]:
+    """代码要跟着讲解一点点出来：一句最多写出 5 行新代码，写代码的那一步至少两句。"""
     advice: list[str] = []
     for number, lecture in enumerate(lectures, 1):
         code = source
@@ -193,6 +201,7 @@ def _pace(lectures: list[dict[str, object]], source: str) -> list[str]:
 
 
 def _code(text: str) -> str:
+    """模型常把代码包在 ``` 里。"""
     fenced = re.search(r"```(?:python)?\n(.*?)```", text, re.S)
     return (fenced.group(1) if fenced else text).strip("\n") + "\n"
 
@@ -222,21 +231,3 @@ def debrief_request(value: object) -> tuple[str, str, dict[str, object]]:
         version_id,
         {key: value.get(key) for key in ("source", "facts", "reference", "rejected")},
     )
-
-
-def main() -> None:
-    import sys
-
-    from picopg.server.bootstrap.config import load_ai_model
-
-    model = load_ai_model()
-    if model is None:
-        raise SystemExit("没有配置 PICOPG_AI_URL")
-    skill = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-    service = CourseDebriefService(model, OneSkill(skill))
-    debrief = service.debrief(str(skill.get("course")), "offline", json.load(sys.stdin))
-    print(json.dumps({**debrief, "model": model.answered}, ensure_ascii=False))
-
-
-if __name__ == "__main__":
-    main()

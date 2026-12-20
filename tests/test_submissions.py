@@ -15,9 +15,9 @@ from pathlib import Path
 from urllib.parse import quote
 
 
-from picopg.server.app import PicoPGHttpServer
-from picopg.server.drafts.protocol import revision_log_id
-from picopg.server.submissions.logs import result_log as submission_result_log
+from picopg.server.bootstrap.app import PicoPGHttpServer
+from picopg.server.domains.drafts.protocol import revision_log_id
+from picopg.server.domains.submissions.logs import result_log as submission_result_log
 from picopg.replica import ReplicatedRecord, record_id_of
 from picopg.replica.file_store import FileReplicaLogStore
 

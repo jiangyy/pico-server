@@ -11,19 +11,19 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from picopg.server.app import PicoPGHttpServer
-from picopg.server.assignments.protocol import AssignmentError, feed_log_id
-from picopg.server.assignments.service import AssignmentConflict, AssignmentNotFound, AssignmentService
-from picopg.server.auth.model import AuthenticatedReplica, PrincipalSession
-from picopg.server.classroom.roster import ClassRoster, TeachingDirectory
-from picopg.server.common.reads import read_all
-from picopg.server.drafts.protocol import revision_log_id
-from picopg.server.playgrounds.releases import PlaygroundRelease
-from picopg.server.submissions.history import history_value
-from picopg.server.submissions.reader import SubmissionReader
-from picopg.server.submissions.receipt import counted_at
-from picopg.server.submissions.worker import SubmissionRequestConsumer
-from picopg.server.teacher.views import assignment_overview
+from picopg.server.bootstrap.app import PicoPGHttpServer
+from picopg.server.domains.assignments.protocol import AssignmentError, feed_log_id
+from picopg.server.domains.assignments.service import AssignmentConflict, AssignmentNotFound, AssignmentService
+from picopg.server.domains.auth.model import AuthenticatedReplica, PrincipalSession
+from picopg.server.domains.classroom.roster import ClassRoster, TeachingDirectory
+from picopg.server.platform.persistence.reads import read_all
+from picopg.server.domains.drafts.protocol import revision_log_id
+from picopg.server.domains.content.releases import PlaygroundRelease
+from picopg.server.application.student_submissions import history_value
+from picopg.server.domains.submissions.reader import SubmissionReader
+from picopg.server.domains.submissions.receipt import counted_at
+from picopg.server.domains.submissions.worker import SubmissionRequestConsumer
+from picopg.server.application.teacher_workspace import assignment_overview
 from picopg.replica import ReplicatedRecord, record_id_of
 from picopg.replica.file_store import FileReplicaLogStore
 
@@ -197,6 +197,7 @@ class AssignmentHttpTest(unittest.TestCase):
             )
             server = PicoPGHttpServer(("127.0.0.1", 0), store, "operator-token", root / "packages", principal_sessions=sessions)
             server.assignments = AssignmentService(server, server.class_rosters.directory, lambda: RELEASES)
+            server.mount()
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             host, port = server.server_address
@@ -224,7 +225,8 @@ class AssignmentHttpTest(unittest.TestCase):
                 self.assertEqual([item["status"] for item in overview["students"]], ["missing", "missing"])
                 self.assertEqual(_call(base, "/api/v1/teacher/assignments", "t2-token")[1], {"assignments": []})
                 self.assertEqual(_call(base, "/api/v1/teacher/courses", "t1-token"), (200, {"courses": []}))
-                self.assertEqual(_call(base, "/api/v1/teacher/courses", "t2-token")[0], 401)
+                self.assertEqual(_call(base, "/api/v1/teacher/courses", "t2-token")[1]["error"]["code"], "teacher.forbidden")
+                self.assertEqual(_call(base, "/api/v1/teacher/courses", "nobody")[1]["error"]["code"], "auth.required")
 
                 reads = 0
                 real_read = store.read
@@ -268,10 +270,10 @@ class AiSwitchTest(unittest.TestCase):
     def test_an_assignment_without_ai_turns_the_course_ai_and_the_tutor_off_while_it_is_open(self) -> None:
         import http.client
 
-        from picopg.server.ai.access import AiAccess
-        from picopg.server.ai.agent import CourseAgentService
-        from picopg.server.ai.course import SkillTable
-        from picopg.server.ai.model import DshModel
+        from picopg.server.domains.ai.access import AiAccess
+        from picopg.server.domains.ai.agent import CourseAgentService
+        from picopg.server.domains.ai.course import SkillTable
+        from picopg.server.domains.ai.model import DshModel
         from tests.test_ai_model import FakeDsh, said, step
 
         dsh = FakeDsh()
@@ -300,6 +302,7 @@ class AiSwitchTest(unittest.TestCase):
             )
             server.class_rosters.replace("c1", ["t1"], ["s1"])
             server.assignments = AssignmentService(server, server.class_rosters.directory, lambda: RELEASES)
+            server.mount()
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             course = {"playgroundId": "hanoi", "versionId": "v1"}

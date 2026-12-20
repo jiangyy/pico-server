@@ -1,13 +1,16 @@
-"""助教的“跟”：每次尝试之后模型写一份思路笔记，学生看不到。"""
+"""助教的“跟”：一条从学生打开题目开始的线程，每次尝试之后模型写一份思路笔记，学生看不到。
+
+客户端每次带上整条线程（尝试消息由客户端的代码生成，笔记是之前的回复），这里补上固定前缀：提示词、课程规则、题目、
+概念清单、函数含义、参考解。前缀同一门课每次都一样，便于模型服务缓存。
+这里只校验笔记的形状；行号、尝试号存不存在由客户端对照尝试检查。提示词是带版本号的文件 prompts/follow-v<N>.md。
+"""
 
 from __future__ import annotations
 
-import json
 import os
-from pathlib import Path
 from typing import Protocol
 
-from picopg.server.domains.ai.course import CourseSkills, OneSkill, read_optional_skill
+from picopg.server.domains.ai.course import CourseSkills, read_optional_skill
 from picopg.server.domains.ai.model import Model
 from picopg.server.domains.ai.pipeline import (
     extract_json_object,
@@ -51,6 +54,7 @@ class CourseFollowService:
             {"role": turn["role"], "content": turn["content"]}
             for turn in request["thread"]  # type: ignore[union-attr]
         ]
+        # 参考解是客户端带来的：放在学生那一侧（第一条学生消息前面），不进系统指令。
         reference = _reference(request.get("reference"))
         if reference:
             thread[0] = {**thread[0], "content": f"{reference}\n\n{thread[0]['content']}"}
@@ -207,22 +211,3 @@ def follow_request(value: object) -> tuple[str, str, dict[str, object]]:
             "thread must alternate user and assistant turns, starting and ending with user"
         )
     return playground_id, version_id, {"reference": reference, "thread": thread}
-
-
-def main() -> None:
-    import sys
-
-    from picopg.server.bootstrap.config import load_ai_model
-
-    model = load_ai_model()
-    if model is None:
-        raise SystemExit("没有配置 PICOPG_AI_URL")
-    skill = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-    note = CourseFollowService(model, OneSkill(skill)).follow(
-        str(skill.get("course")), "offline", json.load(sys.stdin)
-    )
-    print(json.dumps({**note, "model": model.answered}, ensure_ascii=False))
-
-
-if __name__ == "__main__":
-    main()

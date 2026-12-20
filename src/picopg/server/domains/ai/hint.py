@@ -1,12 +1,15 @@
-"""助教的第 ① 级提示：加载外部版本化提示词，走统一两轮校验重试管道。"""
+"""助教的第 ① 级提示：客户端在该开口的时刻发来代码算好的证据，这里补上课程的规则与函数含义，请模型只写措辞。
+
+第一句由课程给出：学生写的那一层调用的函数，课程的 meanings 说它是什么意思；模型写原因、每行说明和顶部一句话。
+校验不过（超长、叫学生去看）就把问题发回去改一次；仍然不过时照样返回，并带上 problems。
+"""
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Protocol
 
-from picopg.server.domains.ai.course import CourseSkills, OneSkill, read_optional_skill
+from picopg.server.domains.ai.course import CourseSkills, read_optional_skill
 from picopg.server.domains.ai.model import CourseAiError, Model
 from picopg.server.domains.ai.pipeline import (
     extract_json_object,
@@ -183,25 +186,3 @@ def hint_request(value: object) -> tuple[str, str, str, str | None]:
     ):
         raise ValueError("focus is invalid")
     return playground_id, version_id, evidence, focus
-
-
-def main() -> None:
-    import sys
-    from pathlib import Path
-
-    from picopg.server.bootstrap.config import load_ai_model
-
-    model = load_ai_model()
-    if model is None:
-        raise SystemExit("没有配置 PICOPG_AI_URL")
-    skill = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-    service = CourseHintService(model, OneSkill(skill))
-    request = json.load(sys.stdin)
-    hint = service.hint(
-        str(skill.get("course")), "offline", request["evidence"], request.get("focus")
-    )
-    print(json.dumps({**hint, "model": model.answered}, ensure_ascii=False))
-
-
-if __name__ == "__main__":
-    main()

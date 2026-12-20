@@ -1,4 +1,8 @@
-"""A teacher's unpublished review of one Submission: private, editable, continued on any device."""
+"""A teacher's unpublished review of one Submission: private, editable, continued on any device.
+
+Drafts live in Logs no client replicates, so only the teacher's HTTP routes read them.
+Publishing turns the draft into comments and clears it.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +18,7 @@ from picopg.server.platform.validation import require_non_blank_text, utc_now
 
 DRAFTED = "review.drafted"
 CLEARED = "review.cleared"
+#: 一轮批改最多这么多条：再多学生也看不过来。
 MAX_ITEMS = 50
 MAX_TEXT = 2_000
 
@@ -35,6 +40,7 @@ def draft_log_id(teacher: str, request_record_id: str) -> str:
 
 
 def checked_items(value: object) -> tuple[dict[str, object], ...]:
+    """草稿里的每一条照评语的规则校验：发布时不会因为一条坏的整轮失败。"""
     if not isinstance(value, (list, tuple)) or len(value) > MAX_ITEMS:
         raise CommentError(f"comments must be an array of at most {MAX_ITEMS}")
     items: list[dict[str, object]] = []

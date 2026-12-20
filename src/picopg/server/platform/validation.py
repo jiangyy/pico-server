@@ -107,7 +107,7 @@ def is_int(value: object) -> bool:
 
 
 def client_instant(value: object) -> str | None:
-    """客户端写的时间规范成固定宽度的 UTC（毫秒、以 Z 结尾）：字符串顺序就是时间顺序。"""
+    """客户端写的时间规范成固定宽度的 UTC（毫秒、以 Z 结尾）：字符串顺序就是时间顺序。不是带时区的 ISO 8601 时为 None。"""
     if not isinstance(value, str):
         return None
     try:

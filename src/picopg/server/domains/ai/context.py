@@ -7,8 +7,11 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
+#: 这次请求是谁在用模型：HTTP 层认出身份后设上，模型的每一次调用都按它记账。
 current_principal: ContextVar[str | None] = ContextVar("picopg_ai_principal", default=None)
+#: 这次调用是助教在后台算（学生没提问）：留出一部分每小时额度给学生主动提问与老师起草批注。
 current_background: ContextVar[bool] = ContextVar("picopg_ai_background", default=False)
+#: 这次请求的客户端走了没有：HTTP 层设上。没设时（离线评测）当作一直在。
 client_gone: ContextVar[Callable[[], bool] | None] = ContextVar(
     "picopg_ai_client_gone", default=None
 )

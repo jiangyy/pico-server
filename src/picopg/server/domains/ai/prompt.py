@@ -1,4 +1,8 @@
-"""Prompt registry and typed AiServices container (replacing dynamic getattr on server)."""
+"""客户端能用的 prompt。信封是 {prompt, course, input}，input 由 prompt 自己校验。
+
+prompt 是服务端的名字，客户端只选用哪一个；系统提示、课程知识与学习者画像都在服务端拼，客户端带不进来。
+ANSWERS 一问一答（/api/v1/ai/answer）；TURNS 是带工具的一轮（/api/v1/ai/turn），run 给出交给模型的那件事。
+"""
 
 from __future__ import annotations
 
@@ -24,7 +28,7 @@ class Course:
 
 @dataclass(frozen=True, slots=True)
 class AiServices:
-    """Explicit service table replacing dynamic getattr(handler.server, prompt.service)."""
+    """没配置模型时都是 None，客户端用离线回答。"""
 
     course_agent: CourseAgent | None = None
     course_hint: CourseHint | None = None
@@ -45,10 +49,14 @@ class AiServices:
 
 @dataclass(frozen=True)
 class Prompt:
+    #: Server 上提供它的服务。
     service: str
+    #: 校验 input，交给 run；坏的 input 抛 ValueError。
     parse: Callable[[Course | None, object], object]
     run: Callable[[object, Course | None, object, Learner], dict[str, object]]
+    #: 要不要课程；要时 course 必须给出。
     course: bool = True
+    #: 带本课那一片过程画像；diagnose 只管定位错误，不要。
     process: bool = False
 
 

@@ -7,9 +7,9 @@ import zipfile
 from io import BytesIO
 from pathlib import Path
 
-from picopg.server.ai.course import CourseSkillRepository
-from picopg.server.ai.model import CourseAiError
-from picopg.server.playgrounds.packages import FilePackageStore, version_id
+from picopg.server.domains.ai.course import CourseSkillRepository
+from picopg.server.domains.ai.model import CourseAiError
+from picopg.server.domains.content.packages import FilePackageStore, version_id
 
 
 class CourseSkillRepositoryTest(unittest.TestCase):

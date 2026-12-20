@@ -6,15 +6,23 @@ import logging
 import queue
 import threading
 from collections.abc import Callable
-from http.server import BaseHTTPRequestHandler
-from typing import Generic, TypeVar
+from typing import BinaryIO, Generic, Protocol, TypeVar
 
 T = TypeVar("T")
 logger = logging.getLogger("picopg.server")
 
 
+class StreamWriter(Protocol):
+    close_connection: bool
+    wfile: BinaryIO
+
+    def send_response(self, code: int, message: str | None = None) -> None: ...
+    def send_header(self, keyword: str, value: str) -> None: ...
+    def end_headers(self) -> None: ...
+
+
 class BoundedEventQueue(Generic[T]):
-    """Bounded non-blocking queue that trips an overflow flag when a slow consumer falls behind."""
+    """一条 SSE 连接的待发通知。排满了就标记溢出：连接随即关掉，客户端重连时重新对齐，不会静默漏掉通知。"""
 
     def __init__(self, maxsize: int) -> None:
         self.events: queue.Queue[T] = queue.Queue(maxsize=maxsize)
@@ -28,49 +36,44 @@ class BoundedEventQueue(Generic[T]):
 
 
 def pump_sse_stream(
-    handler: BaseHTTPRequestHandler,
+    handler: StreamWriter,
     events: queue.Queue[T],
     overflowed: threading.Event,
     *,
     heartbeat_seconds: float,
     render_event: Callable[[T], str | None],
-    is_end: Callable[[T], bool] = lambda item: item is None,
-    initial_comment: bytes = b": connected\n\n",
-    initial_frames: Callable[[], list[str]] | None = None,
-    overflow_warning: str = "event stream fell behind; closing it so the client resynchronizes",
+    overflow_warning: str,
 ) -> None:
-    """Write an SSE response loop with heartbeats, backpressure cutoff, and clean socket teardown."""
+    """Write events as they come, a comment when nothing does; render_event may skip one with None."""
     try:
         handler.send_response(200)
-        handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        handler.send_header("Content-Type", "text/event-stream")
         handler.send_header("Cache-Control", "no-cache")
         handler.send_header("Connection", "keep-alive")
+        # 反向代理攒着不发，另一头就一直看着旧的样子。
         handler.send_header("X-Accel-Buffering", "no")
         handler.end_headers()
-        if initial_comment:
-            handler.wfile.write(initial_comment)
-            handler.wfile.flush()
-        if initial_frames is not None:
-            for frame in initial_frames():
-                handler.wfile.write(frame.encode("utf-8"))
-            handler.wfile.flush()
+        handler.wfile.write(b": connected\n\n")
+        handler.wfile.flush()
         while not overflowed.is_set():
             try:
-                item = events.get(timeout=heartbeat_seconds)
+                event = events.get(timeout=heartbeat_seconds)
             except queue.Empty:
+                # 断掉的连接在写的时候才发现：没有消息也要写点什么。
                 handler.wfile.write(b": heartbeat\n\n")
                 handler.wfile.flush()
                 continue
-            if is_end(item):
+            if event is None:
                 break
-            rendered = render_event(item)
-            if rendered is None:
+            data = render_event(event)
+            if data is None:
                 continue
-            handler.wfile.write(rendered.encode("utf-8"))
+            handler.wfile.write(b"data: " + data.encode("utf-8") + b"\n\n")
             handler.wfile.flush()
-    except (BrokenPipeError, ConnectionError, ConnectionResetError, OSError):
+    except OSError:
         pass
     finally:
+        # 头里写了 keep-alive：不显式关掉，连接会留着等下一个请求，客户端就收不到流的结束。
         handler.close_connection = True
         if overflowed.is_set():
             logger.warning(overflow_warning)

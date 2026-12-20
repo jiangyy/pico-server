@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from picopg.server.auth.registry import FileSessionRegistry
+from picopg.server.domains.auth.registry import FileSessionRegistry
 
 
 def _tokens(*values: str):

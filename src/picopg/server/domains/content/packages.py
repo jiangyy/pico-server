@@ -141,6 +141,7 @@ def _package_path(raw: str) -> str:
 
 
 def _manifest(payload: bytes, paths: set[str]) -> tuple[str | None, bool]:
+    """picopg.json 里的标题，与这门课要不要交作业（课程在自己的 skill.json 里声明，发布时写进来）。"""
     try:
         value = json.loads(payload.decode("utf-8", errors="strict"))
     except (UnicodeDecodeError, json.JSONDecodeError) as error:

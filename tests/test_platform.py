@@ -101,6 +101,39 @@ class PlatformTest(unittest.TestCase):
         self.assertTrue(router.dispatch(domain_err))
         self.assertEqual(domain_err.err, (400, "domain.invalid", "bad payload"))
 
+    def test_the_most_literal_template_wins_whatever_the_registration_order(self) -> None:
+        router = Router()
+        router.get("/lessons/{run}", lambda req, params: req.send_no_store_json(200, dict(params)))
+        router.get("/lessons/published", lambda req, _params: req.send_no_store_json(200, "published"))
+        for path, answer in (("/lessons/published", "published"), ("/lessons/r1", {"run": "r1"})):
+            exchange = _FakeExchange("GET", path)
+            self.assertTrue(router.dispatch(exchange))
+            self.assertEqual(exchange.response, (200, answer))
+
+    def test_the_most_specific_error_wins_and_an_unmapped_one_is_not_swallowed(self) -> None:
+        class Missing(ValueError):
+            pass
+
+        raised: list[Exception] = []
+
+        def fail(_req, _params) -> None:
+            raise raised[-1]
+
+        router = Router(error_map={ValueError: (400, "bad"), Missing: (404, "missing", "nothing here")})
+        router.get("/x", fail)
+        for error, answer in (
+            (ValueError("why"), (400, "bad", "why")),
+            (Missing("/private/path"), (404, "missing", "nothing here")),
+            (HttpError(413, "big", "too big"), (413, "big", "too big")),
+        ):
+            raised.append(error)
+            exchange = _FakeExchange("GET", "/x")
+            self.assertTrue(router.dispatch(exchange))
+            self.assertEqual(exchange.err, answer)
+        raised.append(KeyError("bug"))
+        with self.assertRaises(KeyError):
+            router.dispatch(_FakeExchange("GET", "/x"))
+
     def test_guards_distinguish_401_unauthenticated_from_403_forbidden(self) -> None:
         anon = _FakeExchange("GET", "/api/v1/teacher/courses", identity=None)
         with self.assertRaises(HttpError) as ctx:

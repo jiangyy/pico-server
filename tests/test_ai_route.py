@@ -8,14 +8,14 @@ import unittest
 from pathlib import Path
 
 from picopg.replica.file_store import FileReplicaLogStore
-from picopg.server.ai.access import AiAccess
-from picopg.server.ai.agent import CourseAgentService, TurnRequest
-from picopg.server.ai.budget import AiBudget
-from picopg.server.ai.course import SkillTable
-from picopg.server.ai.model import DshModel
-from picopg.server.ai.prompt import ANSWERS, TURNS, ai_request
-from picopg.server.app import PicoPGHttpServer
-from picopg.server.auth.model import PrincipalSession
+from picopg.server.domains.ai.access import AiAccess
+from picopg.server.domains.ai.agent import CourseAgentService, TurnRequest
+from picopg.server.domains.ai.budget import AiBudget
+from picopg.server.domains.ai.course import SkillTable
+from picopg.server.domains.ai.model import DshModel
+from picopg.server.domains.ai.prompt import ANSWERS, TURNS, ai_request
+from picopg.server.bootstrap.app import PicoPGHttpServer
+from picopg.server.domains.auth.model import PrincipalSession
 from tests.test_ai_model import FakeDsh, said, step
 
 COURSE = {"playgroundId": "hanoi", "versionId": "v1"}
@@ -152,6 +152,7 @@ class RouteTest(unittest.TestCase):
                 return self if self.asked > 2 else None
 
         self.server.assignments = Closing()
+        self.server.mount()
         _, frames = self.turn()
         self.assertEqual(frames, [*self.dsh.lines[:2], {"type": "failed", "message": "做「作业一」时不能用 AI"}])
         self.assertEqual(self.turn()[0], 403)
@@ -172,7 +173,7 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(self.post({"prompt": "coach.debrief", "course": COURSE, "input": {"source": "x", "facts": "y"}})[0], 503)
 
     def test_background_coach_leaves_reserved_quota_for_the_student_to_ask(self) -> None:
-        from picopg.server.ai.budget import AiBudget, AiLimited, current_background, current_principal
+        from picopg.server.domains.ai.budget import AiBudget, AiLimited, current_background, current_principal
 
         budget = AiBudget(per_hour=3)
         self.assertEqual(budget.background_per_hour, 2)

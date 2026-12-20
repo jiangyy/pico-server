@@ -12,6 +12,7 @@ class AiAccess:
 
     @classmethod
     def from_setting(cls, value: str | None) -> AiAccess:
+        """PICOPG_AI_PRINCIPALS: `*` for everyone, or comma-separated principal IDs."""
         entries = [entry.strip() for entry in (value or "").split(",") if entry.strip()]
         if "*" in entries:
             if len(entries) > 1:

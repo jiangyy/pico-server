@@ -33,6 +33,7 @@ class Concepts:
             str(key): [str(item) for item in value]
             for key, value in (knowledge or {}).get("courses", {}).items()
         }
+        # 课程包写的地图：只认按版本号编排的改名表，写坏的条目忽略，不让一门课拖垮所有学生的画像。
         migrations = (knowledge or {}).get("migrations", {})
         migrations = migrations if isinstance(migrations, Mapping) else {}
         self.renames = [

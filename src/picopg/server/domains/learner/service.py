@@ -1,4 +1,7 @@
-"""Incremental per-student profile cache backed by ReplicaLogStore."""
+"""学生画像的增量计算：每个学生一个累加器，记住每份证据日志读到哪里，之后只读新增的记录。
+
+累加器的大小有上限（见 profile.py）；同时留在内存里的学生也有上限，最久没用到的先放掉，下次用到时从头重建。
+"""
 
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ class _Entry:
     learner: Learner
     read: dict[str, Position] = field(default_factory=dict)
     profile: dict[str, object] | None = None
+    # 只锁这个学生：读证据、喂累加器都在它里面，别的学生的画像不用排队。
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
@@ -50,10 +54,12 @@ class LearnerProfiles:
             return self._catch_up(principal_id, entry).learner.recent(limit)
 
     def _entry(self, principal_id: str) -> _Entry:
+        """表上的锁只管取出或换掉这个学生的累加器，很快；计算在学生自己的锁里做。"""
         knowledge = self.knowledge()
         version = None if knowledge is None else knowledge.get("version")
         with self.lock:
             entry = self.entries.get(principal_id)
+            # 地图换了版本：概念的换算变了，从头重算。
             if entry is None or entry.knowledge != version:
                 entry = _Entry(version, Learner(knowledge))
                 self.entries[principal_id] = entry
@@ -80,6 +86,7 @@ class LearnerProfiles:
         return entry
 
     def _logs(self, principal_id: str) -> list[str]:
+        # 证据日志按设备分：principal/<学生>/analysis/<设备>/evidence。
         prefix = f"principal/{encode_component(principal_id, 'principalId')}/analysis/"
         return sorted(
             log

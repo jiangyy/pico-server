@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from picopg.server.ai.access import AiAccess
+from picopg.server.domains.ai.access import AiAccess
 
 
 class AiAccessTest(unittest.TestCase):
@@ -18,7 +18,7 @@ class AiAccessTest(unittest.TestCase):
 
 class AiBudgetTest(unittest.TestCase):
     def test_hourly_requests_per_principal_and_daily_tokens(self) -> None:
-        from picopg.server.ai.budget import AiBudget
+        from picopg.server.domains.ai.budget import AiBudget
 
         now = [0.0]
         budget = AiBudget(per_hour=2, daily_tokens=100, clock=lambda: now[0])

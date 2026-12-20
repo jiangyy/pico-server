@@ -11,11 +11,11 @@ from pathlib import Path
 from urllib.parse import quote
 
 from picopg.replica.file_store import FileReplicaLogStore
-from picopg.server.app import PicoPGHttpServer
-from picopg.server.auth.model import PrincipalSession
-from picopg.server.lessons import LessonIndex
-from picopg.server.playgrounds.packages import PackageNotFound
-from picopg.server.playgrounds.releases import PlaygroundRelease
+from picopg.server.bootstrap.app import PicoPGHttpServer
+from picopg.server.domains.auth.model import PrincipalSession
+from picopg.server.domains.content.lessons import LessonIndex
+from picopg.server.domains.content.packages import PackageNotFound
+from picopg.server.domains.content.releases import PlaygroundRelease
 
 HANOI = {
     "version": 1, "course": "hanoi", "title": "汉诺塔",
@@ -102,6 +102,7 @@ class LessonRouteTest(unittest.TestCase):
             server = PicoPGHttpServer(("127.0.0.1", 0), FileReplicaLogStore(root / "replica"), "operator-token", root / "packages",
                                       principal_sessions=[session])
             server.lessons = LessonIndex(FakeCatalog({"hanoi": package("hanoi", HANOI)}))
+            server.mount()
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             connection = http.client.HTTPConnection(*server.server_address)

@@ -7,8 +7,8 @@ import json
 import unittest
 import zipfile
 
-from picopg.server.playgrounds.packages import PackageError, ZipPackageAdapter
-from picopg.server.playgrounds.releases import PlaygroundRelease, _release
+from picopg.server.domains.content.packages import PackageError, ZipPackageAdapter
+from picopg.server.domains.content.releases import PlaygroundRelease, _release
 
 
 def _package(**manifest: object) -> bytes:

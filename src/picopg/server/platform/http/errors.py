@@ -1,10 +1,6 @@
-"""Structured HTTP API errors and sent-response sentinel."""
+"""Structured HTTP API error: what a route raises instead of writing the response itself."""
 
 from __future__ import annotations
-
-
-class ResponseSent(Exception):
-    """Raised when an HTTP handler has already written (or aborted) the response."""
 
 
 class HttpError(Exception):

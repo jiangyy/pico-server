@@ -15,6 +15,8 @@ from picopg.server.platform.validation import is_int
 
 
 class CourseAgent(Protocol):
+    """course 与 tutor 给出一轮要交给模型的事，由 model 去跑；工具在学生的浏览器里执行。"""
+
     model: TurnModel
 
     def course(
@@ -40,6 +42,7 @@ class CourseAgent(Protocol):
 
 @dataclass(frozen=True)
 class TurnRequest:
+    #: 以前几轮的话，最后一条是学生这次说的。
     messages: list[dict[str, object]]
     tools: list[dict[str, object]]
     steps: int
@@ -55,6 +58,8 @@ TEACHING = Path(__file__).with_name("teaching")
 
 @dataclass(frozen=True)
 class TeachingSkill:
+    """teaching/<序号>-<名字>.md：头部 when 决定何时加载——always、tool <工具名>、ask <学生原话的正则>。"""
+
     name: str
     when: str
     body: str
@@ -69,6 +74,7 @@ class TeachingSkill:
 
 
 def load_teaching(root: Path = TEACHING) -> list[TeachingSkill]:
+    """按文件名的序号排列：不随本轮变化的在前；未匹配的 skill 不占 token。启动时读一次，写坏的文件报出文件名与原因。"""
     skills = []
     for path in sorted(root.glob("*.md")):
         text = path.read_text(encoding="utf-8")
@@ -130,6 +136,7 @@ class CourseAgentService:
         messages: list[dict[str, object]],
         tools: list[dict[str, object]],
     ) -> str:
+        """稳定的部分在前（core、本课要点），随本轮变化的 skill 在后，模型服务的前缀缓存才命中。"""
         names = {str(tool["name"]) for tool in tools}
         said = _said(messages)
         matched = [skill for skill in self.teaching if skill.applies(names, said)]
@@ -148,6 +155,7 @@ class CourseAgentService:
         source: str,
         learner: dict[str, object] | None = None,
     ) -> str:
+        """老师批改时的草稿：不带工具，一步写完。"""
         system = self.draft_prompt
         course = self._skill(playground_id, version_id)
         if course is not None:
@@ -167,6 +175,7 @@ class CourseAgentService:
             skill = self.skills.read(playground_id, version_id)
         except CourseAiError:
             return None
+        # 课程元数据（是否交作业）不是教学内容，不进提示词。
         return {
             key: value
             for key, value in skill.items()
@@ -175,6 +184,7 @@ class CourseAgentService:
 
 
 def _task(system: str, request: TurnRequest, thinking: Thinking) -> dict[str, object]:
+    """讲学生的代码要先推理一点：不推理时快一倍，但常把哪一行写了什么、执行过什么说错。"""
     return {
         "system": system,
         "messages": request.messages,
@@ -185,6 +195,7 @@ def _task(system: str, request: TurnRequest, thinking: Thinking) -> dict[str, ob
 
 
 def _learner(learner: dict[str, object] | None) -> str:
+    """画像随学生的新证据变化，放在系统提示的最后，前面的部分仍能命中前缀缓存。"""
     if not learner:
         return ""
     return (
@@ -199,6 +210,7 @@ def _learner(learner: dict[str, object] | None) -> str:
 
 
 def _said(messages: list[dict[str, object]]) -> str:
+    """学生最近一次说的话：用户消息的第一段（其后是客户端附上的代码与快照）。"""
     for message in reversed(messages):
         if message["role"] == "user":
             return str(message["content"]).split("\n\n", 1)[0]

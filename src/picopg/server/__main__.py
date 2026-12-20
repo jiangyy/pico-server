@@ -1,3 +1,5 @@
+"""CLI entrypoint for picopg server."""
+
 from __future__ import annotations
 
 import argparse
@@ -5,10 +7,8 @@ import logging
 import os
 from pathlib import Path
 
-from picopg.server.ai.access import AiAccess
-from picopg.server.app import build_server
-from picopg.server.client_log import write_client_log_to
-from picopg.server.config import (
+from picopg.server.bootstrap.app import build_server
+from picopg.server.bootstrap.config import (
     load_ai_budget,
     load_ai_services,
     load_bindings,
@@ -16,7 +16,8 @@ from picopg.server.config import (
     load_submission_tag_writer,
     load_token,
 )
-
+from picopg.server.domains.ai.access import AiAccess
+from picopg.server.domains.telemetry.client_log import write_client_log_to
 
 logger = logging.getLogger("picopg.server")
 
@@ -96,12 +97,16 @@ def main(argv: list[str] | None = None) -> int:
     host, port = server.server_address
     logger.info(
         "replica server listening on http://%s:%s with %d Log binding(s)",
-        host, port, len(server.bindings),
+        host,
+        port,
+        len(server.bindings),
     )
     if ai_services.course_agent is None:
         logger.info("course AI disabled; clients will use their offline answers")
     elif not ai_access.everyone and not ai_access.principals:
-        logger.info("course AI configured but PICOPG_AI_PRINCIPALS is empty; nobody's code is sent to the model")
+        logger.info(
+            "course AI configured but PICOPG_AI_PRINCIPALS is empty; nobody's code is sent to the model"
+        )
     try:
         server.serve_forever()
     except KeyboardInterrupt:

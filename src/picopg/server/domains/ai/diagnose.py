@@ -1,12 +1,16 @@
-"""助教的后台诊断：最小补丁、缺失概念与给老师的一句话。"""
+"""助教的诊断：学生没做对时在后台跑，学生看不到。模型给出最小补丁、缺的概念和给老师的一句话；
+补丁对不对由客户端应用后真的运行来验证，没过就把运行结果带回来重试。
+
+提示词是带版本号的文件 prompts/diagnose-v<N>.md，回复里带上 version，评测结果据此记版本。
+课程的规则、概念清单、函数含义和参考解放在最前面，同一门课每次都一样，便于模型服务缓存；学生的东西放后面。
+"""
 
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Protocol
 
-from picopg.server.domains.ai.course import CourseSkills, OneSkill, read_optional_skill
+from picopg.server.domains.ai.course import CourseSkills, read_optional_skill
 from picopg.server.domains.ai.model import Model
 from picopg.server.domains.ai.pipeline import (
     extract_json_object,
@@ -48,6 +52,7 @@ class CourseDiagnoseService:
                     part for part in (self.prompt, _course(skill, concepts)) if part
                 ),
             },
+            # 参考解是客户端带来的：和学生的代码一起放在 user 消息里，不进系统指令。
             {
                 "role": "user",
                 "content": "\n\n".join(
@@ -176,21 +181,3 @@ def diagnose_request(value: object) -> tuple[str, str, dict[str, object]]:
             "rejected": rejected,
         },
     )
-
-
-def main() -> None:
-    import sys
-
-    from picopg.server.bootstrap.config import load_ai_model
-
-    model = load_ai_model()
-    if model is None:
-        raise SystemExit("没有配置 PICOPG_AI_URL")
-    skill = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-    service = CourseDiagnoseService(model, OneSkill(skill))
-    diagnosis = service.diagnose(str(skill.get("course")), "offline", json.load(sys.stdin))
-    print(json.dumps({**diagnosis, "model": model.answered}, ensure_ascii=False))
-
-
-if __name__ == "__main__":
-    main()

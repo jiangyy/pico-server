@@ -10,9 +10,9 @@ import zipfile
 from pathlib import Path
 
 from deploy.smoke import prepare, verify
-from picopg.server.app import build_server
-from picopg.server.auth.model import PrincipalAccount
-from picopg.server.submissions.git_tags import GitSubmissionTagWriter
+from picopg.server.bootstrap.app import build_server
+from picopg.server.domains.auth.model import PrincipalAccount
+from picopg.server.domains.submissions.git_tags import GitSubmissionTagWriter
 
 
 def _package() -> bytes:

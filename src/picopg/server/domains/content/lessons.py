@@ -1,4 +1,4 @@
-"""Lesson search and knowledge-map extraction across published course packages."""
+"""Lesson search: find where a concept is taught, from the outline each course package ships."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from picopg.server.domains.content.releases import PlaygroundRelease
 from picopg.server.platform.persistence.packages import PackageError, PackageNotFound
 from picopg.server.platform.validation import is_int
 
+# 提问里常见、却不指向任何内容的双字词。
 STOP = frozenset({
     "我想", "想学", "怎么", "什么", "如何", "为什么", "一下", "可以",
     "这个", "那个", "学习", "知道", "请问", "是什", "么是",
@@ -49,6 +50,7 @@ class LessonIndex:
         per_course: dict[str, int] = {}
         for _, _, hit in found:
             course = hit["playgroundId"]
+            # 每门课最多两处，结果不被一门长课占满。
             if per_course.get(course, 0) >= 2:
                 continue
             per_course[course] = per_course.get(course, 0) + 1
@@ -58,7 +60,7 @@ class LessonIndex:
         return results
 
     def knowledge(self) -> dict[str, object] | None:
-        """各课程包随大纲带来的知识地图里版本最新的一份。"""
+        """各课程包随大纲带来的知识地图里版本最新的一份；概念 id 从不复用，新版本兼容旧证据。"""
         maps = [
             outline["knowledge"]
             for release in self.playgrounds.catalog()
@@ -79,6 +81,7 @@ class LessonIndex:
         try:
             _, payload = self.playgrounds.package(release.playground_id, release.version_id)
         except (PackageNotFound, PackageError, OSError, RuntimeError):
+            # 读包失败是暂时的：不缓存，下次再试，不让一次失败让整门课在进程里消失。
             return None
         try:
             with zipfile.ZipFile(BytesIO(payload)) as archive:
@@ -86,9 +89,11 @@ class LessonIndex:
                 value = json.loads(raw)
             outline = value if isinstance(value, dict) and value.get("version") == 1 else None
         except (KeyError, zipfile.BadZipFile, ValueError):
+            # 包本身没有（或带着坏的）大纲：版本不变，结论就不变，可以缓存。
             outline = None
         with self.lock:
             current = {(item.playground_id, item.version_id) for item in self.playgrounds.catalog()}
+            # 只留目录里还在的版本：发过多少版，缓存都不跟着涨。
             for stale in [cached for cached in self.outlines if cached not in current and cached != key]:
                 del self.outlines[stale]
             self.outlines[key] = outline
@@ -96,6 +101,7 @@ class LessonIndex:
 
 
 def _terms(query: str) -> set[str]:
+    """中文按相邻两字切，英文与数字按词；用来与步骤的标题和讲解文字比对。"""
     lowered = query.lower()
     words = {word for word in re.findall(r"[a-z_][a-z0-9_]+", lowered)}
     han = re.findall(r"[一-鿿]+", query)

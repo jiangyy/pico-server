@@ -1,4 +1,4 @@
-"""Client diagnostics domain: rate limiting, entry validation, and dedicated rotating log sink."""
+"""Client diagnostics: browser warnings and errors, kept apart from learning evidence."""
 
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ class ClientLogLimiter:
     def allow(self, replica: str) -> bool:
         now = self.clock()
         with self.lock:
+            # 过了窗口的条目丢掉：表的大小随这一分钟在写日志的设备，而不是随所有写过的设备。
             for stale in [key for key, (start, _) in self.windows.items() if now - start >= 60]:
                 del self.windows[stale]
             start, count = self.windows.get(replica, (now, 0))

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import unittest
 
-from picopg.server.analysis import LearningAnalysisLogRule
-from picopg.server.auth.model import AuthenticatedReplica, PrincipalLogAuthorization, PrincipalSession, StaticReplicaDirectory
-from picopg.server.drafts.protocol import DraftLogRule
-from picopg.server.playgrounds.releases import PlaygroundLogRule
-from picopg.server.submissions.logs import SubmissionLogRule
+from picopg.server.domains.telemetry.analysis import LearningAnalysisLogRule
+from picopg.server.domains.auth.model import AuthenticatedReplica, PrincipalLogAuthorization, PrincipalSession, StaticReplicaDirectory
+from picopg.server.domains.drafts.protocol import DraftLogRule
+from picopg.server.domains.content.releases import PlaygroundLogRule
+from picopg.server.domains.submissions.logs import SubmissionLogRule
 
 RULES = (PlaygroundLogRule(), DraftLogRule(), SubmissionLogRule(), LearningAnalysisLogRule())
 

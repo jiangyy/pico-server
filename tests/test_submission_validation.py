@@ -8,8 +8,8 @@ from pathlib import Path
 
 from picopg.replica import ReplicatedRecord, record_id_of
 from picopg.replica.file_store import FileReplicaLogStore
-from picopg.server.drafts.protocol import revision_log_id
-from picopg.server.submissions.worker import SubmissionRequestConsumer
+from picopg.server.domains.drafts.protocol import revision_log_id
+from picopg.server.domains.submissions.worker import SubmissionRequestConsumer
 
 
 def append(store, log_id, data, requires=()):

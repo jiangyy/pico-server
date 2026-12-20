@@ -5,9 +5,9 @@ from pathlib import Path
 
 from picopg.replica import ReplicatedRecord, record_id_of
 from picopg.replica.file_store import FileReplicaLogStore
-from picopg.server.analysis import evidence_log_id
-from picopg.server.learner import LearnerProfiles, due, for_coach, for_course, profile_of
-from picopg.server.learner.profile import Learner
+from picopg.server.domains.telemetry.analysis import evidence_log_id
+from picopg.server.domains.learner import LearnerProfiles, due, for_coach, for_course, profile_of
+from picopg.server.domains.learner.reducer import Learner
 
 KNOWLEDGE = {
     "version": 2,

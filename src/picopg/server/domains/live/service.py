@@ -46,13 +46,16 @@ class LiveService:
         self.broker = broker
         self._directory = directory
         self._releases = releases
+        #: 上过的每一版 Lesson，按内容存：一节课从头到尾、每台设备都读同一份。
         self._designs = designs
         self._published = published
         self.views = LessonViews()
         self.work = Collections(work) if work else None
 
-    def is_teacher(self, principal: str) -> bool:
-        return bool(self._taught(principal))
+    def collections(self) -> Collections:
+        if self.work is None:
+            raise LessonError("collected work is not kept here")
+        return self.work
 
     def start(self, teacher: str, body: object) -> LessonRun:
         with self._lifecycle:
@@ -121,6 +124,7 @@ class LiveService:
         elif set(body) - {"aids"} != {"classId", "design"}:
             raise LessonError("body must contain classId and design, and may carry aids")
         package = read_package(body)
+        # 全班都读得到这一份：老师只给自己看的不能在里面。
         if package.notes:
             raise LessonError("design must not carry speaker notes")
         self._designs.put(package.lesson_id, package.version_id, package.payload)
@@ -130,6 +134,7 @@ class LiveService:
         )
 
     def _opened(self, class_id: str, start: Callable[[], LessonRun]) -> LessonRun:
+        """新的一节开了，原来那节的每一路流也要收到下课。"""
         before = self.runs.active(frozenset((class_id,)))
         started = start()
         for run in before:
@@ -184,11 +189,13 @@ class LiveService:
         return package
 
     def _mine(self, teacher: str) -> PublishedLessons:
+        """教着班的人才有自己的课；学生不知道有这回事。"""
         if self._published is None or not self._taught(teacher):
             raise LessonNotFound("no lessons here")
         return self._published
 
     def presenting(self, principal: str, run_id: str) -> LessonRun:
+        """讲这节课的人；在这个班里的学生是 NotTheTeacher，别的人连有这节课都不知道。"""
         try:
             run = self.teaching(principal, run_id)
         except LessonNotFound:

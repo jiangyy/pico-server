@@ -1,4 +1,4 @@
-"""DSH model HTTP client with token metering and client-disconnect awareness."""
+"""模型、多步循环与工具排队都在 DSH 服务里（learn-python 的 apps/ai）；这里只是它的客户端，管额度与提问的人还在不在。"""
 
 from __future__ import annotations
 
@@ -24,12 +24,17 @@ __all__ = [
     "client_gone",
 ]
 
+#: 一问一答最久等多久。
 ANSWER_SECONDS = 120
+#: 一轮里 DSH 服务每秒写一个空行；这么久一点动静都没有就是它不在了。
 SILENCE_SECONDS = 30
+#: 开口前先推理多少。
 Thinking = Literal["off", "low", "high"]
 
 
 class Meter(Protocol):
+    """模型的每一次调用都经过它：调用前放行（不放行就抛错），调用后记下用了多少 token。"""
+
     def charge(self) -> None: ...
     def spend(self, tokens: int) -> None: ...
 
@@ -39,16 +44,23 @@ class CourseAiError(Exception):
 
 
 class ClientGone(Exception):
-    """提问的客户端已经断开：不再调用模型。"""
+    """提问的客户端已经断开：不再调用模型。不是模型失败。"""
 
 
 class Model(Protocol):
-    def answer(self, messages: list[dict[str, object]], *, thinking: Thinking) -> str: ...
+    def answer(self, messages: list[dict[str, object]], *, thinking: Thinking) -> str:
+        """一问一答；第一条消息是系统提示。"""
+        ...
 
 
 class TurnModel(Model, Protocol):
-    def turn(self, task: dict[str, object]) -> Iterator[dict[str, object] | None]: ...
-    def reply(self, key: str, reply: dict[str, object]) -> bool: ...
+    def turn(self, task: dict[str, object]) -> Iterator[dict[str, object] | None]:
+        """一轮：逐帧交出（见 learn-python 的 teaching/api/model.ts），None 是心跳。"""
+        ...
+
+    def reply(self, key: str, reply: dict[str, object]) -> bool:
+        """交回一帧的回信；那一轮已经结束时为 False。"""
+        ...
 
 
 class DshModel:
@@ -56,13 +68,16 @@ class DshModel:
         if not url.startswith(("http://", "https://")):
             raise ValueError("PICOPG_AI_URL must be HTTP(S)")
         self.url = url.rstrip("/")
+        # 没接额度时（离线评测）不限。
         self.meter = meter
+        # 最近一次是哪个模型答的；离线评测的结果按它记。
         self.answered: str | None = None
 
     def answer(self, messages: list[dict[str, object]], *, thinking: Thinking) -> str:
         return self._answer("/answer", messages, thinking)
 
     def ask(self, messages: list[dict[str, object]]) -> str:
+        """学生程序的一问一答：用哪个模型由 DSH 服务另定。"""
         return self._answer("/ask", messages, "off")
 
     def _answer(self, path: str, messages: list[dict[str, object]], thinking: Thinking) -> str:
@@ -78,12 +93,14 @@ class DshModel:
             self.answered = reply["model"]
         except Exception as error:
             raise CourseAiError("model request failed") from error
+        # 答得不合格的回复也已经花了钱：先记账再检查。
         self._spend(tokens if is_int(tokens) and tokens > 0 else _estimate(task, text))
         if not text.strip():
             raise CourseAiError("model returned no content")
         return text
 
     def turn(self, task: dict[str, object]) -> Iterator[dict[str, object] | None]:
+        # 想到一半就断开的一步没有用量：按字符估，不能因此不计费。
         asking, said = False, ""
         try:
             with self._post("/turn", task, SILENCE_SECONDS) as response:
@@ -92,10 +109,12 @@ class DshModel:
                         raise ClientGone()
                     frame = json.loads(line) if line.strip() else None
                     kind = None if frame is None else frame["type"]
+                    # 浏览器回了这一帧模型才开始想：不放行就不把它交出去。
                     if kind == "step":
                         self._charge()
                         asking, said = True, ""
                     elif kind == "retry":
+                        # 重试也是一次模型调用；断掉的那次说了多少照估。
                         if said:
                             self._spend(_estimate(task, said))
                         self._charge()
@@ -162,4 +181,5 @@ class DshModel:
 
 
 def _estimate(task: dict[str, object], text: str) -> int:
+    """约 3 个字符一个 token。"""
     return (len(json.dumps(task, ensure_ascii=False)) + len(text)) // 3

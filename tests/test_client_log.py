@@ -8,9 +8,9 @@ import unittest
 from pathlib import Path
 
 from picopg.replica.file_store import FileReplicaLogStore
-from picopg.server.app import PicoPGHttpServer
-from picopg.server.auth.model import PrincipalSession
-from picopg.server.client_log import ClientLogLimiter
+from picopg.server.bootstrap.app import PicoPGHttpServer
+from picopg.server.domains.auth.model import PrincipalSession
+from picopg.server.domains.telemetry.client_log import ClientLogLimiter
 
 
 def post(connection, token, body):
@@ -40,6 +40,7 @@ class ClientLogRouteTest(unittest.TestCase):
                 principal_sessions=[session],
             )
             server.client_log_limiter = ClientLogLimiter(per_minute=2)
+            server.mount()
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             connection = http.client.HTTPConnection(*server.server_address)
@@ -76,7 +77,7 @@ class ClientLogLimiterTest(unittest.TestCase):
         import logging
         import tempfile
         from pathlib import Path
-        from picopg.server.client_log import client_logger, write_client_log_to
+        from picopg.server.domains.telemetry.client_log import client_logger, write_client_log_to
         with tempfile.TemporaryDirectory() as temporary:
             write_client_log_to(Path(temporary) / "a.log")
             write_client_log_to(Path(temporary) / "client.log")

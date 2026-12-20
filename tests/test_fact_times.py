@@ -6,8 +6,8 @@ from pathlib import Path
 
 from picopg.replica import Position, ReplicatedRecord, record_id_of
 from picopg.replica.file_store import FileReplicaLogStore
-from picopg.server.review.comments import CommentPublisher
-from picopg.server.submissions.protocol import SubmissionError, decode_request
+from picopg.server.domains.review.comments import CommentPublisher
+from picopg.server.domains.submissions.protocol import SubmissionError, decode_request
 
 REVISION = Position("principal/s/draft/hanoi/revision/A", "rev-1")
 
@@ -51,7 +51,7 @@ class CommentTimeTest(unittest.TestCase):
 
 class CommentReadRuleTest(unittest.TestCase):
     def test_each_device_writes_its_own_read_receipts_and_the_students_other_devices_read_them(self) -> None:
-        from picopg.server.submissions.logs import SubmissionLogRule
+        from picopg.server.domains.submissions.logs import SubmissionLogRule
 
         rule = SubmissionLogRule()
         replicas = frozenset({"A", "B"})

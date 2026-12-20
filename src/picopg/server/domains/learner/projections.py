@@ -8,6 +8,7 @@ from datetime import datetime
 from picopg.server.domains.learner.concepts import Concepts
 from picopg.server.domains.learner.reducer import due
 
+# 助教的提示词读的那一片过程画像：只给结论，不给整份画像。
 COACH_LIMIT = 600
 COACH_STATES = {"met": "碰到过", "taught": "教过", "independent": "独立用对过"}
 COACH_OUTCOMES = {
@@ -24,6 +25,7 @@ COACH_METHOD_TEXT = {
     "demo": "演示",
     "answer": "给出改法",
 }
+# 过程状态排在前面的先说：自己用过的比教过的更要紧。
 _COACH_RANK = {"independent": 0, "taught": 1, "met": 2}
 
 
@@ -79,6 +81,7 @@ def for_course(
 
 
 def _course_row(concept: str, row: Mapping[str, object], own: set[str]) -> dict[str, object]:
+    """本课的概念带上过程状态与教学记录；先修概念只留原有的判断。"""
     if concept in own:
         return {name: value for name, value in row.items() if name != "lacks"}
     return {
@@ -94,7 +97,10 @@ def for_coach(
     knowledge: Mapping[str, object] | None,
     limit: int = COACH_LIMIT,
 ) -> str | None:
-    """助教读的那一片：本课的概念他以前怎么教的、有没有后来自己用对，还有上次没做完的题。"""
+    """助教读的那一片：本课的概念他以前怎么教的、有没有后来自己用对，还有上次没做完的题。
+
+    只给结论性的几行：别的课的概念不给，原始证据也不给。
+    """
     concepts = Concepts(knowledge)
     own = set(concepts.courses.get(course, []))
     rows = {

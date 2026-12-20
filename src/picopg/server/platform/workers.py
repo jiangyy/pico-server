@@ -61,7 +61,8 @@ class ServerWorkerThread:
 
 
 class Retry:
-    """按 Log 隔离失败：一个 Log 出了基础设施错误（磁盘、git、超时）只退避它自己，别的 Log 照常处理。"""
+    """按 Log 隔离失败：一个 Log 出了基础设施错误（磁盘、git、超时）只退避它自己，别的 Log 照常处理。
+    同一个错误只记一次日志，退避从 1 秒翻倍到 60 秒。"""
 
     def __init__(
         self,

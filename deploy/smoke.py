@@ -21,15 +21,15 @@ from uuid import uuid4
 # 直接以脚本运行（部署机上没有安装 picopg）：从仓库的 src/ 导入。
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from picopg.server.drafts.protocol import (  # noqa: E402
+from picopg.server.domains.drafts.protocol import (  # noqa: E402
     decision_log_id,
     project_draft,
     request_log_id,
     revision_log_id,
 )
-from picopg.server.common.ids import encode_component  # noqa: E402
-from picopg.server.review.comments import comment_log_id  # noqa: E402
-from picopg.server.submissions.logs import result_log  # noqa: E402
+from picopg.server.platform.ids import encode_component  # noqa: E402
+from picopg.server.domains.review.comments import comment_log_id  # noqa: E402
+from picopg.server.domains.submissions.logs import result_log  # noqa: E402
 from picopg.replica import Position, ReplicatedRecord, record_id_of  # noqa: E402
 
 

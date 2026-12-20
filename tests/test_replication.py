@@ -20,16 +20,13 @@ from pathlib import Path
 from urllib.parse import quote
 
 
-from picopg.server.replication import (
-    HANDSHAKE_CAPABILITIES,
-    PROTOCOL_VERSION,
-    ReplicaHttpServer,
-)
-from picopg.server.auth.model import PrincipalSession
-from picopg.server.drafts.protocol import DraftLogRule
-from picopg.server.analysis import LearningAnalysisLogRule, evidence_log_id
-from picopg.server.playgrounds.releases import PlaygroundLogRule
-from picopg.server.submissions.logs import SubmissionLogRule
+from picopg.server.api.replica import HANDSHAKE_CAPABILITIES, PROTOCOL_VERSION
+from picopg.server.bootstrap.http_server import ReplicaHttpServer
+from picopg.server.domains.auth.model import PrincipalSession
+from picopg.server.domains.drafts.protocol import DraftLogRule
+from picopg.server.domains.telemetry.analysis import LearningAnalysisLogRule, evidence_log_id
+from picopg.server.domains.content.releases import PlaygroundLogRule
+from picopg.server.domains.submissions.logs import SubmissionLogRule
 from picopg.replica.file_store import FileReplicaLogStore
 
 
