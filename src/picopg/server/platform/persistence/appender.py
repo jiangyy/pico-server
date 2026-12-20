@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Protocol
 
 from picopg.replica import Position, ReplicaLogStore, ReplicatedRecord, record_id_of
@@ -40,3 +40,29 @@ def append_locked(
     if getattr(result, "kind", None) != "accepted":
         raise RuntimeError(f"{log_id} changed during a locked append")
     return record
+
+
+def append_batch_locked(
+    server: AppendServer,
+    log_id: str,
+    payloads: Sequence[Mapping[str, object]],
+) -> tuple[ReplicatedRecord, ...]:
+    """Append a contiguous chain of records atomically under a domain lock."""
+    parent = server.store.head(log_id)
+    records: list[ReplicatedRecord] = []
+    for data in payloads:
+        previous = records[-1].position if records else parent
+        records.append(
+            ReplicatedRecord(
+                record_id_of(log_id, previous, (), data),
+                log_id,
+                previous,
+                (),
+                data,
+            )
+        )
+    batch = tuple(records)
+    result = server.append_and_broadcast(log_id, parent, batch)
+    if getattr(result, "kind", None) != "accepted":
+        raise RuntimeError(f"{log_id} changed during a locked append")
+    return batch
