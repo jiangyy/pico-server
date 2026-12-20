@@ -1,0 +1,77 @@
+"""Per-principal request limit and a server-wide daily token cap for the model."""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections import deque
+from datetime import datetime, timezone
+
+from picopg.server.domains.ai.context import current_background, current_principal
+
+__all__ = ["AiBudget", "AiLimited", "current_background", "current_principal"]
+
+
+class AiLimited(Exception):
+    """超出了这个人每小时的调用数，或全站当天的 token 上限。"""
+
+
+class AiBudget:
+    def __init__(
+        self,
+        per_hour: int = 120,
+        daily_tokens: int | None = None,
+        clock=time.time,
+        background_per_hour: int | None = None,
+    ) -> None:
+        if per_hour < 1 or (daily_tokens is not None and daily_tokens < 1):
+            raise ValueError("AI budget limits must be positive")
+        if background_per_hour is not None and (
+            background_per_hour < 0 or background_per_hour > per_hour
+        ):
+            raise ValueError("background AI budget must be between 0 and per_hour")
+        self.per_hour = per_hour
+        self.background_per_hour = (
+            (per_hour * 2) // 3 if background_per_hour is None else background_per_hour
+        )
+        self.daily_tokens = daily_tokens
+        self.clock = clock
+        self.requests: dict[str, deque[float]] = {}
+        self.day = ""
+        self.tokens = 0
+        self.lock = threading.Lock()
+
+    def admit(self, principal_id: str, *, background: bool = False) -> bool:
+        now = self.clock()
+        limit = self.background_per_hour if background else self.per_hour
+        with self.lock:
+            self._roll(now)
+            if self.daily_tokens is not None and self.tokens >= self.daily_tokens:
+                return False
+            recent = self.requests.setdefault(principal_id, deque())
+            while recent and now - recent[0] >= 3600:
+                recent.popleft()
+            for idle in [
+                key
+                for key, calls in self.requests.items()
+                if key != principal_id and (not calls or now - calls[-1] >= 3600)
+            ]:
+                del self.requests[idle]
+            if len(recent) >= limit:
+                return False
+            recent.append(now)
+            return True
+
+    def charge(self) -> None:
+        if not self.admit(current_principal.get() or "-", background=current_background.get()):
+            raise AiLimited("AI request limit reached; try again later")
+
+    def spend(self, tokens: int) -> None:
+        with self.lock:
+            self._roll(self.clock())
+            self.tokens += max(tokens, 0)
+
+    def _roll(self, now: float) -> None:
+        day = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
+        if day != self.day:
+            self.day, self.tokens = day, 0

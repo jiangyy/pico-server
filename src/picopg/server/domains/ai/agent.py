@@ -1,0 +1,253 @@
+"""Course & platform tutor agent turn assembly and teacher comment drafting."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+from picopg.server.domains.ai.course import CourseSkills
+from picopg.server.domains.ai.model import CourseAiError, Thinking, TurnModel
+from picopg.server.domains.ai.prompts_loader import load_prompt
+from picopg.server.platform.validation import is_int
+
+
+class CourseAgent(Protocol):
+    model: TurnModel
+
+    def course(
+        self,
+        playground_id: str,
+        version_id: str,
+        request: TurnRequest,
+        learner: dict[str, object] | None = None,
+    ) -> dict[str, object]: ...
+
+    def tutor(
+        self, request: TurnRequest, learner: dict[str, object] | None = None
+    ) -> dict[str, object]: ...
+
+    def draft_comment(
+        self,
+        playground_id: str,
+        version_id: str,
+        source: str,
+        learner: dict[str, object] | None = None,
+    ) -> str: ...
+
+
+@dataclass(frozen=True)
+class TurnRequest:
+    messages: list[dict[str, object]]
+    tools: list[dict[str, object]]
+    steps: int
+
+
+MAX_STEPS = 12
+MAX_MESSAGES = 240
+MAX_CONTENT = 60_000
+MAX_TOOLS = 16
+MAX_TOOL_BYTES = 32_000
+TEACHING = Path(__file__).with_name("teaching")
+
+
+@dataclass(frozen=True)
+class TeachingSkill:
+    name: str
+    when: str
+    body: str
+
+    def applies(self, tools: set[str], said: str) -> bool:
+        kind, _, value = self.when.partition(" ")
+        if kind == "always":
+            return True
+        if kind == "tool":
+            return value in tools
+        return kind == "ask" and re.search(value, said) is not None
+
+
+def load_teaching(root: Path = TEACHING) -> list[TeachingSkill]:
+    skills = []
+    for path in sorted(root.glob("*.md")):
+        text = path.read_text(encoding="utf-8")
+        if not text.startswith("---\n") or "\n---\n" not in text:
+            raise ValueError(f"teaching/{path.name}: needs a --- header with a when: line")
+        head, body = text.removeprefix("---\n").split("\n---\n", 1)
+        fields = dict(line.split(": ", 1) for line in head.splitlines() if ": " in line)
+        when = fields.get("when", "")
+        kind, _, value = when.partition(" ")
+        if kind not in ("always", "tool", "ask") or (kind != "always" and not value):
+            raise ValueError(
+                f"teaching/{path.name}: when must be 'always', 'tool <name>' or 'ask <pattern>', got {when!r}"
+            )
+        if kind == "ask":
+            try:
+                re.compile(value)
+            except re.error as error:
+                raise ValueError(
+                    f"teaching/{path.name}: ask pattern is invalid: {error}"
+                ) from None
+        skills.append(TeachingSkill(path.stem.split("-", 1)[-1], when, body.strip()))
+    return skills
+
+
+class CourseAgentService:
+    """对话与工具由客户端带来（工具在学生的会话里执行），这里只加系统提示与课程 skill。"""
+
+    def __init__(
+        self,
+        model: TurnModel,
+        skills: CourseSkills,
+        teaching: list[TeachingSkill] | None = None,
+    ) -> None:
+        self.model = model
+        self.skills = skills
+        self.teaching = load_teaching() if teaching is None else teaching
+        self.tutor_prompt = load_prompt("tutor-v1", "tutor prompt")
+        self.draft_prompt = load_prompt("draft-comment-v1", "draft comment prompt")
+
+    def course(
+        self,
+        playground_id: str,
+        version_id: str,
+        request: TurnRequest,
+        learner: dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        system_prompt = self.system(playground_id, version_id, request.messages, request.tools)
+        return _task(system_prompt + _learner(learner), request, "low")
+
+    def tutor(
+        self, request: TurnRequest, learner: dict[str, object] | None = None
+    ) -> dict[str, object]:
+        return _task(self.tutor_prompt + _learner(learner), request, "off")
+
+    def system(
+        self,
+        playground_id: str,
+        version_id: str,
+        messages: list[dict[str, object]],
+        tools: list[dict[str, object]],
+    ) -> str:
+        names = {str(tool["name"]) for tool in tools}
+        said = _said(messages)
+        matched = [skill for skill in self.teaching if skill.applies(names, said)]
+        parts = [skill.body for skill in matched if skill.when == "always"]
+        course = self._skill(playground_id, version_id)
+        if course is not None:
+            encoded = json.dumps(course, ensure_ascii=False, separators=(",", ":"))
+            parts.append("本课的讲解要点（JSON）：\n" + encoded)
+        parts += [skill.body for skill in matched if skill.when != "always"]
+        return "\n\n".join(parts)
+
+    def draft_comment(
+        self,
+        playground_id: str,
+        version_id: str,
+        source: str,
+        learner: dict[str, object] | None = None,
+    ) -> str:
+        system = self.draft_prompt
+        course = self._skill(playground_id, version_id)
+        if course is not None:
+            encoded = json.dumps(course, ensure_ascii=False, separators=(",", ":"))
+            system += "\n\n本课的讲解要点（JSON）：\n" + encoded
+        numbered = "\n".join(
+            f"{index}| {line}" for index, line in enumerate(source.splitlines()[:400], 1)
+        )
+        chat = [
+            {"role": "system", "content": system + _learner(learner)},
+            {"role": "user", "content": f"学生提交的代码：\n{numbered}"},
+        ]
+        return self.model.answer(chat, thinking="low").strip()
+
+    def _skill(self, playground_id: str, version_id: str) -> dict[str, object] | None:
+        try:
+            skill = self.skills.read(playground_id, version_id)
+        except CourseAiError:
+            return None
+        return {
+            key: value
+            for key, value in skill.items()
+            if key not in ("actions", "course", "requiresSubmission")
+        }
+
+
+def _task(system: str, request: TurnRequest, thinking: Thinking) -> dict[str, object]:
+    return {
+        "system": system,
+        "messages": request.messages,
+        "tools": request.tools,
+        "steps": request.steps,
+        "thinking": thinking,
+    }
+
+
+def _learner(learner: dict[str, object] | None) -> str:
+    if not learner:
+        return ""
+    return (
+        "\n\n学生画像（JSON；用来决定教什么、问什么，不要念给学生听）。"
+        "status：shaky 不牢、learning 在学、solid 掌握（经课程判定独立做对，且晚于最近一次卡点；你和其他 AI 的判定不会让它变成 solid）；misconceptions：反复出现的误区；open：没做完的练习；due：该复习的概念；"
+        "state：met 碰到过、taught 教过、independent 独立用对过：在助教没教过它的题里做对，且晚于最近一次卡点（这个概念在编程过程上的状态）；"
+        "taught：在哪门课教过他、怎么教的、最后是照提示改对的还是自己解开的；anchor：他第一次学会这个概念的那门课，打比方时用；"
+        "unfinished：没做完的题；"
+        "habits.askedBeforeSubmit：交练习前平均问 AI 几次（低说明先自己试，是好习惯）；habits.attemptsToPass：平均第几次交才通过。\n"
+        + json.dumps(learner, ensure_ascii=False, separators=(",", ":"))
+    )
+
+
+def _said(messages: list[dict[str, object]]) -> str:
+    for message in reversed(messages):
+        if message["role"] == "user":
+            return str(message["content"]).split("\n\n", 1)[0]
+    return ""
+
+
+def turn_request(value: object) -> TurnRequest:
+    if not isinstance(value, dict) or set(value) != {"messages", "tools", "steps"}:
+        raise ValueError("input must contain messages, tools and steps")
+    messages, tools, steps = value["messages"], value["tools"], value["steps"]
+    if (
+        not isinstance(messages, list)
+        or not 1 <= len(messages) <= MAX_MESSAGES
+        or not all(_is_message(item) for item in messages)
+        or messages[-1]["role"] != "user"
+    ):
+        raise ValueError(
+            "messages must be what the student and the AI said, ending with the student"
+        )
+    if not isinstance(tools, list) or len(tools) > MAX_TOOLS:
+        raise ValueError("tools are invalid")
+    if not is_int(steps) or not 1 <= steps <= MAX_STEPS:
+        raise ValueError(f"steps must be between 1 and {MAX_STEPS}")
+    return TurnRequest(messages, [_tool(item) for item in tools], steps)
+
+
+def _is_message(value: object) -> bool:
+    return (
+        isinstance(value, dict)
+        and set(value) == {"role", "content"}
+        and value["role"] in ("user", "assistant")
+        and isinstance(value["content"], str)
+        and len(value["content"]) <= MAX_CONTENT
+    )
+
+
+def _tool(value: object) -> dict[str, object]:
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"name", "description", "parameters"}
+        or not _name(value["name"])
+        or not isinstance(value["description"], str)
+        or not isinstance(value["parameters"], dict)
+    ):
+        raise ValueError("tool is invalid")
+    if len(json.dumps(value, ensure_ascii=False)) > MAX_TOOL_BYTES:
+        raise ValueError("tool is too large")
+    return value
+
+
+def _name(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,100}", value) is not None
