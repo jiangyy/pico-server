@@ -180,16 +180,30 @@ class FileReplicaLogStore(ReplicaLogStore):
         try:
             self._directory.mkdir(parents=True, exist_ok=True)
             descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            origin = 0
             try:
+                origin = os.fstat(descriptor).st_size
                 written = 0
                 while written < len(payload):
                     written += os.write(descriptor, payload[written:])
                 os.fsync(descriptor)
+            except OSError:
+                try:
+                    os.ftruncate(descriptor, origin)
+                except OSError:
+                    pass
+                raise
             finally:
                 os.close(descriptor)
             if created:
                 _fsync_directory(self._directory)
         except OSError as error:
+            if created:
+                try:
+                    if path.exists() and path.stat().st_size == 0:
+                        path.unlink()
+                except OSError:
+                    pass
             raise ReplicaLogFileError(f"cannot persist {path}") from error
 
     def _load(self) -> None:

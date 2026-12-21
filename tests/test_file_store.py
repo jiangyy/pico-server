@@ -122,6 +122,46 @@ class FileStoreTest(unittest.TestCase):
                 FileReplicaLogStore(root)
             assert (root / "replica-log.json").exists() and not (root / "logs").exists()
 
+    def test_runtime_partial_write_or_fsync_failure_rolls_back_disk_tail(self) -> None:
+        import errno
+        import os
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = FileReplicaLogStore(root)
+            initial = _chain("log", 2)
+            assert store.append("log", None, initial).kind == "accepted"
+
+            real_write = os.write
+
+            def partial_write(fd: int, data: bytes) -> int:
+                real_write(fd, data[:16])
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+            next_batch = _chain("log", 2, initial[-1].position)
+            with patch("picopg.replica.file_store.os.write", side_effect=partial_write):
+                with self.assertRaises(ReplicaLogFileError):
+                    store.append("log", initial[-1].position, next_batch)
+            assert store.head("log") == initial[-1].position
+
+            # Space recovers: next append in the same running process must not glue onto a half line.
+            assert store.append("log", initial[-1].position, next_batch).kind == "accepted"
+            assert FileReplicaLogStore(root).head("log") == next_batch[-1].position
+
+            # Newly created log fails during fsync after writing header + record: must not write duplicate header next time.
+            [fresh] = _chain("fresh", 1)
+            with patch(
+                "picopg.replica.file_store.os.fsync",
+                side_effect=OSError(errno.EIO, "Input/output error"),
+            ):
+                with self.assertRaises(ReplicaLogFileError):
+                    store.append("fresh", None, (fresh,))
+            assert "fresh" not in store.log_ids()
+
+            assert store.append("fresh", None, (fresh,)).kind == "accepted"
+            assert FileReplicaLogStore(root).head("fresh") == fresh.position
+
 
 if __name__ == "__main__":
     unittest.main()
