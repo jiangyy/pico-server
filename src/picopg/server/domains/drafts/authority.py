@@ -203,14 +203,13 @@ class DraftAuthority:
         try:
             revision = decode_revision(target)
         except (TypeError, ValueError) as error:
-            return DraftResult("invalid", ref, message=str(error))
+            return _Decision("invalid", message=str(error))
         if (
             revision["principalId"] != command.principal_id
             or revision["draftId"] != command.draft_id
         ):
-            return DraftResult(
+            return _Decision(
                 "invalid",
-                ref,
                 message="Revision belongs to another Principal or Draft",
             )
         if command.kind == "draft.takeover":

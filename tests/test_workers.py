@@ -87,9 +87,36 @@ def draft_rejections_are_durable(root: Path) -> None:
     assert decisions[-1].data["type"] == "draft.rejected"
     assert decisions[-1].data["reason"] == "invalid"
 
+    other_draft_rev = append(store, record(revision_log_id(principal_id, "other", "A"), None, (), {
+        "type": "draft.revised", "draftId": "other", "replicaId": "A",
+        "source": "print('other')", "base": None,
+    }))
+    req_head_2 = append(store, record(request_log_id(principal_id, draft_id, "A"), store.head(request_log_id(principal_id, draft_id, "A")), (initial, other_draft_rev), {
+        "type": "draft.takeover", "commandId": "wrong-draft-target",
+        "draftId": draft_id, "replicaId": "A", "expectedHead": initial.to_value(),
+        "expectedEpoch": 1, "targetHead": other_draft_rev.to_value(),
+    }))
+    wrong_draft = consumer.run_once()
+    assert len(wrong_draft) == 1 and wrong_draft[0][1].kind == "invalid"
+    decisions = store.read(decision_log_id(principal_id, draft_id), None, 10).records
+    assert decisions[-1].data["type"] == "draft.rejected"
+    assert decisions[-1].data["commandId"] == "wrong-draft-target"
+
+    not_revision = append(store, record("principal/user/other/log", None, (), {"type": "unrelated"}))
+    append(store, record(request_log_id(principal_id, draft_id, "A"), req_head_2, (initial, not_revision), {
+        "type": "draft.takeover", "commandId": "non-revision-target",
+        "draftId": draft_id, "replicaId": "A", "expectedHead": initial.to_value(),
+        "expectedEpoch": 1, "targetHead": not_revision.to_value(),
+    }))
+    non_rev = consumer.run_once()
+    assert len(non_rev) == 1 and non_rev[0][1].kind == "invalid"
+    decisions = store.read(decision_log_id(principal_id, draft_id), None, 10).records
+    assert decisions[-1].data["type"] == "draft.rejected"
+    assert decisions[-1].data["commandId"] == "non-revision-target"
+
     head = store.head(decision_log_id(principal_id, draft_id))
     replayed = DraftRequestConsumer(LogWriter(store), tuple(requests)).run_once()
-    assert [result.kind for _, result in replayed] == ["current", "invalid", "activeElsewhere"]
+    assert [result.kind for _, result in replayed] == ["current", "invalid", "invalid", "invalid", "activeElsewhere"]
     assert store.head(decision_log_id(principal_id, draft_id)) == head
 
 
@@ -290,6 +317,58 @@ class WorkersTest(unittest.TestCase):
             submission_result_log("principal/user/submission/A/requests"),
             "principal/user/submission/A/results",
         )
+
+    def test_missing_dependency_holds_cursor_across_restart_and_preserves_order(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = FileReplicaLogStore(root / "replica")
+            principal_id, draft_id = "user", "lesson"
+            rev_log = revision_log_id(principal_id, draft_id, "A")
+            req_log = request_log_id(principal_id, draft_id, "A")
+            r0 = append(store, record(rev_log, None, (), {
+                "type": "draft.revised", "draftId": draft_id, "replicaId": "A", "source": "v0", "base": None,
+            }))
+            r1 = append(store, record(rev_log, r0, (), {
+                "type": "draft.revised", "draftId": draft_id, "replicaId": "A", "source": "v1", "base": r0.to_value(),
+            }))
+            r2 = append(store, record(rev_log, r1, (), {
+                "type": "draft.revised", "draftId": draft_id, "replicaId": "A", "source": "v2", "base": r1.to_value(),
+            }))
+            begin = append(store, record(req_log, None, (r0,), {
+                "type": "draft.beginEditing", "commandId": "begin", "draftId": draft_id, "replicaId": "A",
+                "expectedHead": r0.to_value(), "expectedEpoch": 0,
+            }))
+            adv1 = append(store, record(req_log, begin, (r0, r1), {
+                "type": "draft.advance", "commandId": "adv-1", "draftId": draft_id, "replicaId": "A",
+                "expectedHead": r0.to_value(), "expectedEpoch": 1, "targetHead": r1.to_value(),
+            }))
+            append(store, record(req_log, adv1, (r1, r2), {
+                "type": "draft.advance", "commandId": "adv-2", "draftId": draft_id, "replicaId": "A",
+                "expectedHead": r1.to_value(), "expectedEpoch": 1, "targetHead": r2.to_value(),
+            }))
+
+            hidden = {r1}
+
+            class DelayedStore:
+                def __getattr__(self, name: str):  # type: ignore[no-untyped-def]
+                    return getattr(store, name)
+
+                def record(self, position: Position) -> ReplicatedRecord | None:
+                    return None if position in hidden else store.record(position)
+
+            checkpoint = root / "workers" / "drafts.json"
+            delayed = DelayedStore()
+            first_outcomes = DraftRequestConsumer(LogWriter(delayed), (req_log,), checkpoint=checkpoint).run_once()  # type: ignore[arg-type]
+            # begin succeeds; adv-1 hits missingDependency and stops req_log so adv-2 does not run out-of-order.
+            assert [result.kind for _, result in first_outcomes] == ["accepted", "missingDependency"]
+
+            # Simulate server restart before r1 becomes visible, then r1 arrives.
+            hidden.clear()
+            restarted = DraftRequestConsumer(LogWriter(delayed), (req_log,), checkpoint=checkpoint)  # type: ignore[arg-type]
+            second_outcomes = restarted.run_once()
+            assert [result.kind for _, result in second_outcomes] == ["accepted", "accepted"]
+            ref = second_outcomes[-1][1].ref
+            assert ref is not None and ref.head == r2
 
 
 if __name__ == "__main__":

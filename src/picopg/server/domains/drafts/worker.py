@@ -40,24 +40,22 @@ class DraftRequestConsumer:
         self._authority = DraftAuthority(log)
         self._checkpoint = checkpoint
         self._cursors: dict[str, Position] = self._load_checkpoint()
-        self._waiting: dict[Position, None] = {}
         self._retry = Retry()
 
     def run_once(self) -> tuple[tuple[Position, DraftResult], ...]:
         outcomes: list[tuple[Position, DraftResult]] = []
         with self._lock:
             request_logs = tuple(sorted(self._request_logs))
-        waiting = tuple(self._waiting)
-        self._waiting.clear()
-        for position in waiting:
-            outcomes.append(self._handle(position))
         moved = False
         for log_id in request_logs:
             if not self._retry.ready(log_id):
                 continue
             try:
                 for record in read_after(self._store, log_id, self._cursors.get(log_id)):
-                    outcomes.append(self._handle(record.position))
+                    result = self._authority.handle(record.position)
+                    outcomes.append((record.position, result))
+                    if result.kind == "missingDependency":
+                        break
                     self._cursors[log_id] = record.position
                     moved = True
             except Exception as error:
@@ -70,12 +68,6 @@ class DraftRequestConsumer:
 
     def next_wake_delay(self) -> float | None:
         return self._retry.next_delay()
-
-    def _handle(self, position: Position) -> tuple[Position, DraftResult]:
-        result = self._authority.handle(position)
-        if result.kind == "missingDependency":
-            self._waiting[position] = None
-        return position, result
 
     def _load_checkpoint(self) -> dict[str, Position]:
         if self._checkpoint is None or not self._checkpoint.exists():
