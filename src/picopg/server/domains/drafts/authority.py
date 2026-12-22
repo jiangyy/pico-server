@@ -329,7 +329,7 @@ class DraftAuthority:
             return None
         return DraftResult(
             "accepted",
-            project_draft(read_all(self._store, record.log_id)),
+            DraftRef(command.target_head or ref.head, command.replica_id, outcome.data["epoch"]),
             record.position,
         )
 

@@ -16,10 +16,12 @@ from picopg.server.domains.drafts.authority import DraftAuthority
 from picopg.server.domains.drafts.protocol import (
     DraftLogRule,
     decision_log_id,
+    project_draft,
     request_log_id,
     revision_log_id,
 )
 from picopg.server.domains.drafts.worker import DraftRequestConsumer
+from picopg.server.platform.persistence.reads import read_all
 from picopg.server.domains.content.releases import PlaygroundLogRule
 from picopg.server.domains.submissions.logs import (
     SubmissionLogRule,
@@ -157,6 +159,10 @@ def draft_transitions_and_faults_are_visible(root: Path) -> None:
     authority = DraftAuthority(LogWriter(store))
     principal_id = "user"
     draft_id = "lesson"
+
+    def projected():
+        return project_draft(read_all(store, decision_log_id(principal_id, draft_id)))
+
     revision_a = revision_log_id(principal_id, draft_id, "A")
     request_a = request_log_id(principal_id, draft_id, "A")
     initial = append(store, record(revision_a, None, (), {
@@ -168,7 +174,8 @@ def draft_transitions_and_faults_are_visible(root: Path) -> None:
         "draftId": draft_id, "replicaId": "A",
         "expectedHead": initial.to_value(), "expectedEpoch": 0,
     }))
-    assert authority.handle(begin).kind == "accepted"
+    began = authority.handle(begin)
+    assert began.kind == "accepted" and began.ref == projected()
 
     advanced = append(store, record(revision_a, initial, (), {
         "type": "draft.revised", "draftId": draft_id, "replicaId": "A",
@@ -183,6 +190,7 @@ def draft_transitions_and_faults_are_visible(root: Path) -> None:
     advanced_result = authority.handle(advance)
     assert advanced_result.kind == "accepted"
     assert advanced_result.ref is not None and advanced_result.ref.head == advanced
+    assert advanced_result.ref == projected()
 
     revision_b = revision_log_id(principal_id, draft_id, "B")
     request_b = request_log_id(principal_id, draft_id, "B")
@@ -200,6 +208,7 @@ def draft_transitions_and_faults_are_visible(root: Path) -> None:
     assert takeover_result.kind == "accepted"
     assert takeover_result.ref is not None
     assert takeover_result.ref.writer == "B" and takeover_result.ref.epoch == 2
+    assert takeover_result.ref == projected()
     replayed = authority.handle(takeover)
     assert replayed.kind == "current" and replayed.decision == takeover_result.decision
 
