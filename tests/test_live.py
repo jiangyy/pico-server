@@ -513,6 +513,43 @@ class SharedLessonTest(unittest.TestCase):
             self.assertEqual(self.write(run, kept["presenter"], 1, wrong)[0], 400, devices)
         self.assertEqual(self.claim(run)["parts"], kept["parts"], "a refused instruction leaves nothing behind")
 
+    def test_a_seat_that_arrives_as_the_class_ends_is_told_there_is_none(self) -> None:
+        run = self.open()
+        live = self.server.services.live
+        joining = live.broker.open
+
+        def ended_meanwhile(run_id, seat):
+            live.end("t1", run)
+            return joining(run_id, seat)
+
+        live.broker.open = ended_meanwhile
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            self.stream(run, "s1")
+        refused.exception.close()
+        self.assertEqual(refused.exception.code, 404)
+        self.assertEqual(live.broker.seats(run), ())
+
+    def test_a_seat_that_arrives_while_the_teacher_connects_is_not_missed(self) -> None:
+        from picopg.server.domains.live.broker import Broker, Seat
+        broker = Broker()
+        lock, seat, arrived = broker._lock, Seat("s1", "laptop"), []
+
+        class Between:
+            """教师那边每放开一次锁，都给学生一个插进来的机会。"""
+
+            def __enter__(self):
+                lock.acquire()
+
+            def __exit__(self, *_):
+                lock.release()
+                if not arrived:
+                    arrived.append(True)
+                    broker.open("r", seat)
+
+        broker._lock = Between()
+        box = broker.open("r", None)
+        self.assertIn({"presence": {**seat.value(), "online": True}}, [json.loads(item) for item in box.events.queue])
+
     def test_reports_are_isolated_per_replica(self) -> None:
         from picopg.server.domains.live.broker import Seat
         from picopg.server.domains.live.stage import StaleConnection

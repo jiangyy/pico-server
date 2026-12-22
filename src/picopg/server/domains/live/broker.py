@@ -78,11 +78,11 @@ class Broker:
 
     def open(self, run_id: str, seat: Seat | None) -> Mailbox:
         box = Mailbox(run_id, seat)
-        if seat is None:
-            # 老师后连上（或刷新了页面）：先补上已经在线的座位。
-            for present in self.seats(run_id):
-                box.offer(encode({"presence": {**present.value(), "online": True}}))
         with self._lock:
+            if seat is None:
+                # 老师后连上（或刷新了页面）：先补上已经在线的座位。和挂上信箱是一步，中间进来的不会漏。
+                for present in self._seats(run_id):
+                    box.offer(encode({"presence": {**present.value(), "online": True}}))
             self._boxes.append(box)
         if seat is None:
             self.shown(run_id)
@@ -120,7 +120,10 @@ class Broker:
 
     def seats(self, run_id: str) -> tuple[Seat, ...]:
         with self._lock:
-            found = {box.seat for box in self._boxes if box.run_id == run_id and box.seat is not None}
+            return self._seats(run_id)
+
+    def _seats(self, run_id: str) -> tuple[Seat, ...]:
+        found = {box.seat for box in self._boxes if box.run_id == run_id and box.seat is not None}
         return tuple(sorted(found, key=lambda seat: (seat.principal_id, seat.replica_id)))
 
     def from_teacher(self, run_id: str, seat: Seat, message: object) -> bool:

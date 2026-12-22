@@ -138,10 +138,16 @@ def build_live_router(service: LiveService) -> Router:
 
     def stream_events(req: HttpExchange, params: Params) -> None:
         run, seat = role(req, params)
-        if run.lesson is None:
-            _stream_playground(req, service, run, seat)
-        else:
-            _stream_shared_lesson(req, service, run, seat)
+        box = service.broker.open(run.run_id, seat)
+        try:
+            # 挂上信箱以前就下了课，等不到那一声结束：挂上以后再认一次。
+            role(req, params)
+            if run.lesson is None:
+                _stream_mailbox(req, box, HEARTBEAT_SECONDS, on_shown=None)
+            else:
+                _stream_shared_lesson(req, service, box)
+        finally:
+            service.broker.close(box)
 
     router.get("/api/v1/live", list_attended)
     router.post("/api/v1/live/{run_id}/present", claim_podium)
@@ -155,21 +161,8 @@ def build_live_router(service: LiveService) -> Router:
     return router
 
 
-def _stream_playground(
-    req: HttpExchange, service: LiveService, run: LessonRun, seat: Seat | None
-) -> None:
-    box = service.broker.open(run.run_id, seat)
-    try:
-        _stream_mailbox(req, box, HEARTBEAT_SECONDS, on_shown=None)
-    finally:
-        service.broker.close(box)
-
-
-def _stream_shared_lesson(
-    req: HttpExchange, service: LiveService, run: LessonRun, seat: Seat | None
-) -> None:
-    run_id = run.run_id
-    box = service.broker.open(run_id, seat)
+def _stream_shared_lesson(req: HttpExchange, service: LiveService, box: Mailbox) -> None:
+    run_id, seat = box.run_id, box.seat
     heartbeat = min(HEARTBEAT_SECONDS, LESSON_HEARTBEAT_SECONDS)
     #: 这一路已经送到第几版：一连上从 0 起，送的就是整份。
     sent = 0
@@ -205,7 +198,6 @@ def _stream_shared_lesson(
     finally:
         if connection and seat:
             service.views.disconnect(run_id, seat, connection)
-        service.broker.close(box)
 
 
 def _stream_mailbox(
