@@ -23,12 +23,13 @@ from picopg.server.platform.persistence.reads import read_all
 from picopg.server.domains.drafts.protocol import revision_log_id
 from picopg.server.domains.content.releases import PlaygroundRelease
 from picopg.server.application.student_submissions import history_value
+from picopg.server.domains.submissions.logs import arrival_log
 from picopg.server.domains.submissions.reader import SubmissionReader
 from picopg.server.domains.submissions.receipt import counted_at
 from picopg.server.domains.submissions.worker import SubmissionRequestConsumer
 from picopg.server.application.teacher_workspace import assignment_overview
 from picopg.replica import ReplicatedRecord, record_id_of
-from picopg.replica.file_store import FileReplicaLogStore
+from picopg.replica.file_store import FileReplicaLogStore, ReplicaLogFileError
 
 DUE = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)
 RELEASES = (PlaygroundRelease("hanoi", "v1", "application/zip", "汉诺塔"),)
@@ -177,6 +178,33 @@ class AssignmentTest(unittest.TestCase):
         # 之后真正晚到的一条按它自己到的时刻判。
         _submit(self.store, "s1", published.assignment_id, DUE, "print(2)\n")
         self.assertEqual([item.code for item in self._judge(DUE + timedelta(hours=7)) if item.status == "failed"], ["assignment.closed"])
+
+    def test_an_arrival_that_cannot_be_written_keeps_its_time_until_it_can(self) -> None:
+        published = self._publish(closesAt=_iso(DUE + timedelta(minutes=1)))
+        _, worker = self._worker()
+        write, full = self.store.append, True
+
+        def append(log_id, head, records):
+            if full and log_id.endswith("/arrivals"):
+                raise ReplicaLogFileError("disk is full")
+            return write(log_id, head, records)
+
+        self.store.append = append  # type: ignore[method-assign]
+        self.clock.now = DUE - timedelta(minutes=5)
+        requests = _submit(self.store, "s1", published.assignment_id, DUE - timedelta(minutes=6))
+        with self.assertLogs("picopg.server.worker", "ERROR"):
+            self.assertTrue(worker.follow(requests))
+            self.assertEqual(worker.run_once(), 0)
+        # 几小时后又来一条，这时磁盘好了：第一条仍按它自己到的时刻，不被后一条盖成迟交。
+        full = False
+        self.clock.now = DUE + timedelta(hours=5)
+        _submit(self.store, "s1", published.assignment_id, DUE + timedelta(hours=5), "print(2)\n")
+        worker.follow(requests)
+        arrivals = [record.data["receivedAt"] for record in read_all(self.store, arrival_log(requests))]
+        self.assertEqual(arrivals, ["2026-12-01T07:55:00.000Z", "2026-12-01T13:00:00.000Z"])
+        first, second = self._judge(DUE + timedelta(hours=6))
+        self.assertEqual((first.status, first.late, first.received_at), ("completed", False, arrivals[0]))
+        self.assertEqual(second.code, "assignment.closed")
 
     def test_retrying_a_failed_submission_keeps_when_it_was_first_seen(self) -> None:
         published = self._publish()

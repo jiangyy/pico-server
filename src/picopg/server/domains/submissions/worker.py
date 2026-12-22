@@ -84,7 +84,7 @@ class SubmissionRequestConsumer:
         with self._lock:
             self._request_logs.add(log_id)
         # 在写入请求的线程里、答复客户端之前记下收到的时刻：之后积压、重试、重启都不改变它。
-        # 记不下来也要醒：轮到处理时再补记。
+        # 写不进去也要醒：请求已经落盘，轮到处理时按这个时刻补写。
         head = self._store.head(log_id)
         if head is not None:
             try:

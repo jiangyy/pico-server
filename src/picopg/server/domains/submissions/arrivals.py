@@ -14,26 +14,33 @@ from picopg.server.platform.persistence.writer import LogWriter
 
 
 class Arrivals:
-    """每条记录说“到这一条为止的请求，此刻都已收到”；一条请求的收到时刻由最早覆盖它的那条决定，之后不再变。"""
+    """每条记录说“到这一条为止的请求，此刻都已收到”；一条请求的收到时刻由最早覆盖它的那条决定，之后不再变。
+
+    写不进去时先留在内存里，下次按原来的时刻补写；补写之前进程就没了，重启后只能按那时算。
+    """
 
     def __init__(self, log: LogWriter, clock: Callable[[], datetime]) -> None:
         self._log = log
         self._clock = clock
         self._lock = Lock()
         self._known: dict[str, dict[str, datetime]] = {}
+        self._unwritten: dict[str, list[dict[str, object]]] = {}
 
     def at(self, request: Position) -> datetime:
-        """它是什么时候收到的；还没记过就是此刻，并且记下来。"""
+        """它是什么时候收到的；还没记过就是此刻。落盘以后才回答，写不进去就抛出。"""
         with self._lock:
             known = self._known.get(request.log_id)
             if known is None:
                 known = self._known[request.log_id] = self._load(request.log_id)
             if request.record_id not in known:
                 now = time_value(self._clock())
-                self._log.add(arrival_log(request.log_id), {
+                self._unwritten.setdefault(request.log_id, []).append({
                     "type": "submission.received", "through": request.record_id, "receivedAt": now,
                 })
                 self._cover(known, request, parse_time(now, "receivedAt"))
+            if unwritten := self._unwritten.get(request.log_id):
+                self._log.add_all(arrival_log(request.log_id), unwritten)
+                del self._unwritten[request.log_id]
             return known[request.record_id]
 
     def _load(self, request_log: str) -> dict[str, datetime]:
