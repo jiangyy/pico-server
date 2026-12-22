@@ -11,6 +11,9 @@ from picopg.server.domains.live.runs import LessonError
 
 LIMIT = 1024 * 1024
 
+#: 设备说自己摆成了什么样，和老师此刻的指令要对得上；还在恢复、恢复失败时，哪种指令都可能。
+PHASES = {"personal": "open", "paused": "paused", "watch": "watch", "restoring": None, "failed": None}
+
 
 @dataclass
 class Hand:
@@ -64,19 +67,16 @@ class Report:
             grant = grants.get(key)
             if not isinstance(grant, dict) or not isinstance(state, dict) or not state.get("id") or state.get("id") != grant.get("id"):
                 raise LessonError("unknown experiment")
-            if state.get("phase") not in ("personal", "watch", "restoring", "failed", "paused"):
+            phase = state.get("phase")
+            if not isinstance(phase, str) or phase not in PHASES:
                 raise LessonError("invalid participation phase")
             if state.get("revision") != grant.get("revision"):
                 raise LessonError("outdated classroom instruction")
-            if state["phase"] == "watch" and grant.get("mode") != "watch":
-                raise LessonError("unexpected viewing source")
-            if set(state) - {"id", "phase", "allowed", "revision"} or "allowed" not in state:
+            # allowed 总是空的，已经不看了；旧的客户端还带着它。
+            if set(state) - {"id", "phase", "revision", "allowed"}:
                 raise LessonError("invalid scope fields")
-            expected = grant.get("allowed") if state["phase"] == "personal" else []
-            if state["allowed"] != expected:
-                raise LessonError("invalid permissions")
-            if state["phase"] in ("personal", "paused") and grant.get("mode") != ("open" if state["phase"] == "personal" else "paused"):
-                raise LessonError("experiment is not open")
+            if PHASES[phase] not in (None, grant.get("mode")):
+                raise LessonError("not what this device was told")
             previous = self.status.get("states", {}).get(key, {})
             if not body.get("whole") and previous == state and key in self.scopes:
                 next_scopes[key] = self.scopes[key]

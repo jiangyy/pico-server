@@ -486,11 +486,32 @@ class SharedLessonTest(unittest.TestCase):
         self.assertEqual(self.write(run, first, 2, {"exploration":{}})[0], 409)
         body = dict(connection=views.connect(run, a), version=self.mark(run, 1), slide="here", seq=1, whole=True)
         state = dict(id="new", revision="r2", phase="paused", allowed=[])
-        for wrong in (dict(id="base"), dict(revision="r1"), dict(phase="watch"), dict(allowed=["move"])):
+        for wrong in (dict(id="base"), dict(revision="r1"), dict(phase="watch"), dict(phase="personal"), dict(phase=["paused"]), dict(note="x")):
             with self.assertRaises(LessonError):
                 views.report(run, a, body | {"states":{"scope":state | wrong}})
         views.report(run, a, body | {"states":{"scope":state}})
         self.assertEqual(views.observe(run, (a,), 0, None)["seats"][0]["states"]["scope"], state)
+        state.pop("allowed")
+        self.assertEqual(views.report(run, a, body | {"seq": 2, "states":{"scope":state}})["seq"], 2, "nobody has to echo it any more")
+
+    def test_a_device_is_known_by_who_it_is_not_by_how_its_name_was_written(self) -> None:
+        from picopg.server.domains.live.broker import Seat
+        views = self.server.services.live.views
+        run = self.open()
+        presenter = self.claim(run)["presenter"]
+        seat = Seat("小明", 'pad "2"')
+        told = {"mode": "paused", "later": {"kinds": "of help"}}
+        for seq, key in enumerate((json.dumps(["小明", 'pad "2"']), json.dumps(["小明", 'pad "2"'], ensure_ascii=False, indent=1)), 1):
+            grant = {"id": "g", "mode": "open", "revision": seq, "devices": {key: told}}
+            self.assertEqual(self.write(run, presenter, seq, {"exploration": {"scope": grant}})[0], 200)
+            self.assertEqual(json.loads(views.since(run, 0, seat)[1])["exploration"]["scope"], {"id": "g", "revision": seq} | told)
+            self.assertEqual(json.loads(views.since(run, 0, Seat("小明", "phone"))[1])["exploration"]["scope"],
+                             {"id": "g", "revision": seq, "mode": "open"})
+        kept = self.claim(run)
+        for devices in ({"s1": told}, {'["s1"]': told}, {'["s1",2]': told}, {'["s1","a"]': "paused"}, ["s1"]):
+            wrong = {"place": {"slide": "p"}, "exploration": {"scope": {"id": "g", "devices": devices}}}
+            self.assertEqual(self.write(run, kept["presenter"], 1, wrong)[0], 400, devices)
+        self.assertEqual(self.claim(run)["parts"], kept["parts"], "a refused instruction leaves nothing behind")
 
     def test_reports_are_isolated_per_replica(self) -> None:
         from picopg.server.domains.live.broker import Seat

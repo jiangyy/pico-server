@@ -1,8 +1,15 @@
 """What a class is being shown right now: the latest value of each part, in memory.
 
 The teacher's page writes parts whole, so a duplicate changes nothing, and a seat that joins or comes back
-gets the latest values instead of the steps that led to them. What an object shows is never read here; only
-three parts of the host are: "place", "exploration" (cut down to each seat's own grant) and "showcase".
+gets the latest values instead of the steps that led to them.
+
+What an object shows is never read here. All this module knows about the parts:
+
+- "place" is ``{"slide": id}``, "gaps" lists what was too large to send, and a name that starts with ``id/``
+  belongs to that page. What comes after the page's name is the clients' own business
+- "exploration" maps each experiment to its grant. ``devices`` in a grant holds what single devices are told
+  instead, under ``[principalId, replicaId]`` written as JSON; a seat only ever sees what applies to it
+- "showcase" is ``{"author", "view"}``, and the view holds one page
 
 What identifies what:
 
@@ -71,21 +78,47 @@ def check_showcase(value: object) -> None:
         raise LessonError("a showcase carries only the public parts of one page")
 
 
-def for_seat(grants: Mapping[str, dict], seat: Seat) -> dict[str, dict]:
+@dataclass(frozen=True, slots=True)
+class Grant:
+    """一个实验的授权：对全班说的，和单独对某几台设备说的。"""
+
+    everyone: dict[str, object]
+    devices: dict[Seat, dict[str, object]]
+
+    @classmethod
+    def read(cls, value: Mapping[str, object]) -> Grant:
+        devices = value.get("devices") or {}
+        if not isinstance(devices, dict) or not all(isinstance(told, dict) for told in devices.values()):
+            raise LessonError("invalid device instructions")
+        return cls(
+            {name: item for name, item in value.items() if name != "devices"},
+            {_device(key): told for key, told in devices.items()},
+        )
+
+    def of(self, seat: Seat) -> dict[str, object]:
+        return self.everyone | self.devices.get(seat, {})
+
+
+def _device(key: str) -> Seat:
+    """按内容认设备，不按写法：两边的 JSON 编码器不必逐字节一样。"""
+    try:
+        principal, replica = json.loads(key)
+    except (ValueError, TypeError) as error:
+        raise LessonError("a device is [principalId, replicaId]") from error
+    if not isinstance(principal, str) or not isinstance(replica, str):
+        raise LessonError("a device is [principalId, replicaId]")
+    return Seat(principal, replica)
+
+
+def read_grants(value: object) -> dict[str, Grant]:
+    if not isinstance(value, dict):
+        return {}
+    return {key: Grant.read(grant) for key, grant in value.items() if isinstance(grant, dict)}
+
+
+def for_seat(grants: Mapping[str, Grant], seat: Seat) -> dict[str, dict]:
     """Keep individual instructions on the podium and project only this seat's grant."""
-    key = json.dumps([seat.principal_id, seat.replica_id], ensure_ascii=False, separators=(",", ":"))
-    own = {}
-    for name, grant in grants.items():
-        devices = grant.get("devices")
-        override = devices.get(key) if isinstance(devices, dict) else None
-        own[name] = {field_name: value for field_name, value in grant.items() if field_name != "devices"}
-        if isinstance(override, dict):
-            own[name].update({
-                field_name: override[field_name]
-                for field_name in ("id", "mode", "revision", "hint", "ink")
-                if field_name in override
-            })
-    return own
+    return {name: grant.of(seat) for name, grant in grants.items()}
 
 
 @dataclass(slots=True)
@@ -103,7 +136,7 @@ class _Stage:
     #: 正在给全班看的成果是哪一页的；没在展示为 None。和老师停着的那页各是各的。
     showing: str | None = None
     #: 每个计算范围的授权，连同单独给某台设备的指令。
-    grants: dict[str, dict] = field(default_factory=dict)
+    grants: dict[str, Grant] = field(default_factory=dict)
 
     def claim(self) -> str:
         self.presenter, self.seq = secrets.token_hex(12), 0
@@ -139,6 +172,7 @@ class _Stage:
         merged = {key: text for key, (_, text) in self.parts.items()} | changed
         if sum(len(text.encode()) for text in merged.values()) > MAX_VIEW_BYTES:
             raise ViewTooLarge("the lesson shows more than the server keeps")
+        grants = read_grants(parts["exploration"]) if "exploration" in changed else self.grants
         self.seq = seq
         if not changed:
             return {}
@@ -150,13 +184,7 @@ class _Stage:
         if "showcase" in changed:
             showcase = parts["showcase"]
             self.showing = _slide_of(showcase["view"]["place"]) if isinstance(showcase, dict) else None
-        if "exploration" in changed:
-            grants = parts["exploration"]
-            self.grants = (
-                {key: grant for key, grant in grants.items() if isinstance(grant, dict)}
-                if isinstance(grants, dict)
-                else {}
-            )
+        self.grants = grants
         return changed
 
     def since(self, version: int, seat: Seat | None = None) -> tuple[int, str]:
@@ -278,7 +306,7 @@ class LessonViews:
 
     def mark(self, run_id: str, version: int) -> str:
         with self._lock:
-            return self._lessons.setdefault(run_id, _LessonState()).stage.mark(version)
+            return self._lessons.get(run_id, _LessonState()).stage.mark(version)
 
     # --- 2. 学生连接、上报与巡堂观察（Participation & Observation） ---
 
