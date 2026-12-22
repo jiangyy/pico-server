@@ -33,7 +33,7 @@ class LogWriter:
         self._listeners: tuple[LogListener, ...] = ()
 
     def subscribe(self, listener: LogListener) -> None:
-        """每次写成以后在写的那个线程里叫它：要快，不能等 I/O。"""
+        """每次写成以后在写的那个线程里叫它，写的人等它回来：要快，至多再记一条 Log。"""
         with self._lock:
             self._listeners = (*self._listeners, listener)
 

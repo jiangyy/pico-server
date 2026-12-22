@@ -151,6 +151,49 @@ class AssignmentTest(unittest.TestCase):
         rejected = [item for item in self._judge(closed) if item.status == "failed"]
         self.assertEqual(sorted(item.code for item in rejected), ["assignment.closed", "assignment.not_assigned"])
 
+    def _worker(self):
+        log = LogWriter(self.store)
+        worker = SubmissionRequestConsumer(log, (), _Tags(), assignment=self.service.latest, clock=self.clock)
+        log.subscribe(lambda log_id, _head: worker.follow(log_id))
+        return log, worker
+
+    def test_a_backlog_or_a_restart_does_not_make_a_received_submission_late(self) -> None:
+        published = self._publish(closesAt=_iso(DUE + timedelta(minutes=1)))
+        self.clock.now = DUE - timedelta(minutes=5)
+        _, worker = self._worker()
+        requests = _submit(self.store, "s1", published.assignment_id, DUE - timedelta(minutes=6))
+        worker.follow(requests)
+        [request] = read_all(self.store, requests)
+
+        # 收到了，没来得及处理就停了；几小时后重启，客户端又把同一条请求送了一遍。
+        self.clock.now = DUE + timedelta(hours=5)
+        self.store = FileReplicaLogStore(Path(self.temporary.name) / "replica")
+        log, _ = self._worker()
+        self.assertEqual(log.append(requests, None, (request,)).kind, "current")
+        [receipt] = self._judge(DUE + timedelta(hours=6))
+        self.assertEqual((receipt.status, receipt.late), ("completed", False))
+        self.assertEqual(receipt.received_at, "2026-12-01T07:55:00.000Z")
+
+        # 之后真正晚到的一条按它自己到的时刻判。
+        _submit(self.store, "s1", published.assignment_id, DUE, "print(2)\n")
+        self.assertEqual([item.code for item in self._judge(DUE + timedelta(hours=7)) if item.status == "failed"], ["assignment.closed"])
+
+    def test_retrying_a_failed_submission_keeps_when_it_was_first_seen(self) -> None:
+        published = self._publish()
+        requests = _submit(self.store, "s1", published.assignment_id, DUE - timedelta(minutes=6))
+
+        class _Broken:
+            def create(self, **_values) -> str:
+                raise RuntimeError("git is unavailable")
+
+        self.clock.now = DUE - timedelta(minutes=5)
+        # 没有收到记录（例如升级前的请求）：第一次轮到它时补记，git 坏了几小时也不改。
+        worker = SubmissionRequestConsumer(LogWriter(self.store), (requests,), _Broken(), assignment=self.service.latest, clock=self.clock)
+        with self.assertLogs("picopg.server.worker", "ERROR"):
+            self.assertEqual(worker.run_once(), 0)
+        [receipt] = self._judge(DUE + timedelta(hours=6))
+        self.assertEqual((receipt.late, receipt.received_at), (False, "2026-12-01T07:55:00.000Z"))
+
     def test_the_current_revision_judges_a_submission_already_on_its_way(self) -> None:
         published = self._publish()
         _submit(self.store, "s1", published.assignment_id, DUE + timedelta(hours=1))

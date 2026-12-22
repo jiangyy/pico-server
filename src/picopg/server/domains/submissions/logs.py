@@ -71,6 +71,11 @@ def result_log(request_log: str) -> str:
     )
 
 
+def arrival_log(request_log: str) -> str:
+    """Server 记下每条请求何时收到；只有 Server 读写，客户端看不到。"""
+    return result_log(request_log).removesuffix("results") + "arrivals"
+
+
 def is_request_log(log_id: str) -> bool:
     parts = log_id.split("/")
     return (

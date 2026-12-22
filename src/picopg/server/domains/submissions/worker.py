@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from threading import Lock
@@ -10,11 +11,14 @@ from picopg.server.platform.persistence.writer import LogWriter
 from picopg.server.domains.assignments.model import AssignmentRevision
 from picopg.server.domains.assignments.protocol import time_value
 from picopg.server.platform.workers import Retry
+from picopg.server.domains.submissions.arrivals import Arrivals
 from picopg.server.domains.submissions.logs import is_request_log, result_log
 from picopg.server.domains.submissions.protocol import decode_request, read_source
 from picopg.server.domains.submissions.receipt import judge
 from picopg.server.platform.validation import require_non_blank_text
 from picopg.replica import Position, ReplicatedRecord, record_id_of
+
+logger = logging.getLogger("picopg.server.worker")
 
 
 class SubmissionTagWriter(Protocol):
@@ -48,7 +52,7 @@ class SubmissionRequestConsumer:
         self._lock = Lock()
         self._tags = tags
         self._assignment = assignment
-        self._clock = clock
+        self._arrivals = Arrivals(log, clock)
         # 每个请求日志：处理到哪一条请求、结果日志的头（只有这里写它）。第一次看到时从结果日志里重建。
         self._cursors: dict[str, Position | None] = {}
         self._heads: dict[str, Position | None] = {}
@@ -79,6 +83,14 @@ class SubmissionRequestConsumer:
             return False
         with self._lock:
             self._request_logs.add(log_id)
+        # 在写入请求的线程里、答复客户端之前记下收到的时刻：之后积压、重试、重启都不改变它。
+        # 记不下来也要醒：轮到处理时再补记。
+        head = self._store.head(log_id)
+        if head is not None:
+            try:
+                self._arrivals.at(head)
+            except Exception:
+                logger.exception("cannot record when %s arrived", log_id)
         return True
 
     def _run_log(self, request_log: str) -> int:
@@ -116,8 +128,10 @@ class SubmissionRequestConsumer:
         return cursor, None if not results else results[-1].position
 
     def _result(self, request: ReplicatedRecord) -> tuple[Mapping[str, object], tuple[Position, ...]]:
+        # 在 try 外面：收到时刻读不出是 Server 自己的故障，退避重试，不能算成学生的提交有错。
+        received = self._arrivals.at(request.position)
         try:
-            return self._complete(request)
+            return self._complete(request, received)
         except ValueError as error:
             code = getattr(error, "code", None)
             return ({
@@ -127,10 +141,10 @@ class SubmissionRequestConsumer:
                 **({} if code is None else {"code": code}),
             }, ())
 
-    def _complete(self, request: ReplicatedRecord) -> tuple[Mapping[str, object], tuple[Position, ...]]:
+    def _complete(
+        self, request: ReplicatedRecord, received: datetime
+    ) -> tuple[Mapping[str, object], tuple[Position, ...]]:
         submission = decode_request(request)
-        # 收到的时刻按 worker 处理它的时间算：平时只差几毫秒，积压时会偏晚，宽限期兜住这一段。
-        received = self._clock()
         receipt: dict[str, object] = {"receivedAt": time_value(received)}
         if submission.assignment_id is not None:
             receipt.update(judge(submission, self._assignment(submission.assignment_id), received))
