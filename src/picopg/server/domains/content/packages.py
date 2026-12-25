@@ -6,6 +6,7 @@ import json
 import stat
 import unicodedata
 import zipfile
+import zlib
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import PurePosixPath
@@ -107,12 +108,14 @@ class ZipPackageAdapter:
                     and entry.file_size > max(entry.compress_size, 1) * MAX_COMPRESSION_RATIO
                 ):
                     raise PackageError(f"suspicious compression ratio: {name}")
-                content = archive.read(entry)
+                # 只解到声明的大小为止：谎报大小的压缩炸弹不会先整个展开在内存里。
+                with archive.open(entry) as source:
+                    content = source.read(entry.file_size + 1)
                 if len(content) != entry.file_size:
                     raise PackageError(f"package entry size changed: {name}")
                 if name == "picopg.json":
                     manifest_bytes = content
-        except (OSError, RuntimeError, zipfile.BadZipFile) as error:
+        except (EOFError, OSError, RuntimeError, zipfile.BadZipFile, zlib.error) as error:
             raise PackageError("package contains an unreadable entry") from error
         finally:
             archive.close()
