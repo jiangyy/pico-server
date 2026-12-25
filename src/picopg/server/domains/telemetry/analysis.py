@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from picopg.replica import ReplicatedRecord
-from picopg.server.platform.ids import decode_component, encode_component
+from picopg.server.platform.ids import encode_component
 
 MAX_EVIDENCE_BYTES = 64 * 1024
 
@@ -61,32 +61,11 @@ def evidence_log_id(principal_id: str, replica_id: str) -> str:
     )
 
 
-def result_log_id(principal_id: str) -> str:
-    return f"principal/{encode_component(principal_id, 'principalId')}/analysis/results"
-
-
-def evidence_scope(log_id: str) -> tuple[str, str]:
-    parts = log_id.split("/")
-    if (
-        len(parts) != 5
-        or parts[0] != "principal"
-        or parts[2] != "analysis"
-        or parts[4] != "evidence"
-    ):
-        raise ValueError("Log is not a Learning Analysis Evidence Log")
-    return (
-        decode_component(parts[1], "principalId"),
-        decode_component(parts[3], "replicaId"),
-    )
-
-
 def validate_evidence_size(
     log_id: str,
     records: tuple[ReplicatedRecord, ...],
 ) -> None:
-    try:
-        evidence_scope(log_id)
-    except ValueError:
+    if LearningAnalysisLogRule().owner(log_id) is None:
         return
     for record in records:
         encoded = json.dumps(

@@ -13,12 +13,12 @@ from picopg.replica.file_store import FileReplicaLogStore
 from picopg.server.domains.ai.access import AiAccess
 from picopg.server.domains.ai.agent import CourseAgentService, TurnRequest
 from picopg.server.domains.ai.budget import AiBudget
-from picopg.server.domains.ai.course import SkillTable
 from picopg.server.domains.ai.model import DshModel
 from picopg.server.domains.ai.prompt import ANSWERS, TURNS, ai_request
 from picopg.server.bootstrap.app import PicoPGHttpServer
 from picopg.server.domains.auth.model import PrincipalSession
 from tests.test_ai_model import FakeDsh, said, step
+from tests.skills import SkillTable
 
 COURSE = {"playgroundId": "hanoi", "versionId": "v1"}
 THREAD = [{"role": "user", "content": "第 1 次尝试"}]

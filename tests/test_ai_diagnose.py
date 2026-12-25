@@ -13,10 +13,10 @@ from picopg.server.domains.ai.access import AiAccess
 from picopg.server.bootstrap.app import PicoPGHttpServer
 from picopg.server.domains.auth.model import PrincipalSession
 
-from picopg.server.domains.ai.course import SkillTable
 from picopg.server.domains.ai.diagnose import VERSION, CourseDiagnoseService, diagnose_request
 from picopg.server.domains.ai.model import CourseAiError
 from tests.ai_route import ANSWER, answered, envelope
+from tests.skills import SkillTable
 
 SKILL = {"course": "hanoi", "actions": [], "concepts": ["recursion", "while"], "rules": "盘子只能顺时针搬到下一根柱子。"}
 REQUEST = {"evidence": "## 现在的代码\n  8|         if src != dst:", "reference": "def hanoi(n, src, dst): ...", "deleted": ["while src != dst:"], "rejected": []}

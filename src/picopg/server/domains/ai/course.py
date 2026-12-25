@@ -84,18 +84,6 @@ class OneSkill:
         return self.skill
 
 
-class SkillTable:
-    """测试与离线工具用：按课程 id 给出 skill，没有的课和没配置一样。"""
-
-    def __init__(self, skills: dict[str, dict[str, object]]) -> None:
-        self.skills = skills
-
-    def read(self, playground_id: str, version_id: str | None = None) -> dict[str, object]:
-        if playground_id not in self.skills:
-            raise CourseAiError(f"course AI is not configured for {playground_id!r}")
-        return _skill_value(self.skills[playground_id], playground_id)
-
-
 def _skill_value(value: object, playground_id: str) -> dict[str, object]:
     if not isinstance(value, dict) or value.get("course") != playground_id:
         raise CourseAiError(f"course AI skill does not match {playground_id!r}")

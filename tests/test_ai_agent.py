@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 
 from picopg.server.domains.ai.agent import CourseAgentService, TurnRequest, turn_request
-from picopg.server.domains.ai.course import SkillTable
+from tests.skills import SkillTable
 
 
 SUDOKU = {

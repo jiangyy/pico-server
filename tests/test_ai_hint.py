@@ -10,12 +10,12 @@ from pathlib import Path
 from picopg.server.domains.ai.prompt import AiServices
 from picopg.replica.file_store import FileReplicaLogStore
 from picopg.server.domains.ai.access import AiAccess
-from picopg.server.domains.ai.course import SkillTable
 from picopg.server.domains.ai.hint import CourseHintService, hint_request
 from picopg.server.domains.ai.model import CourseAiError
 from picopg.server.bootstrap.app import PicoPGHttpServer
 from picopg.server.domains.auth.model import PrincipalSession
 from tests.ai_route import ANSWER, answered, envelope
+from tests.skills import SkillTable
 
 SKILL = {
     "course": "hanoi",

@@ -387,8 +387,8 @@ class AiSwitchTest(unittest.TestCase):
 
         from picopg.server.domains.ai.access import AiAccess
         from picopg.server.domains.ai.agent import CourseAgentService
-        from picopg.server.domains.ai.course import SkillTable
         from picopg.server.domains.ai.model import DshModel
+        from tests.skills import SkillTable
         from tests.test_ai_model import FakeDsh, said, step
 
         dsh = FakeDsh()
