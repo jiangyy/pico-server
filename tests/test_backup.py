@@ -4,6 +4,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from deploy.backup import create, restore
 
@@ -38,6 +39,24 @@ class BackupTest(unittest.TestCase):
                 pass
             else:
                 raise AssertionError("unsafe archive was restored")
+
+
+class InterruptedRestoreTest(unittest.TestCase):
+    def test_a_restore_that_fails_halfway_leaves_no_copy_of_the_data_behind(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "data").mkdir()
+            (root / "data" / "sessions.json").write_text("sessions", encoding="utf-8")
+            create(root / "data", root / "backup.tar.gz")
+            extract = tarfile.TarFile.extractall
+
+            def disk_full(archive, path, **options):
+                extract(archive, path, **options)
+                raise OSError("disk is full")
+
+            with mock.patch.object(tarfile.TarFile, "extractall", disk_full), self.assertRaises(OSError):
+                restore(root / "backup.tar.gz", root / "restored")
+            self.assertEqual(sorted(item.name for item in root.iterdir()), ["backup.tar.gz", "data"])
 
 
 class UnrestorableBackupTest(unittest.TestCase):

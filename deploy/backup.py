@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
@@ -76,10 +77,8 @@ def restore(archive_path: Path, target: Path) -> None:
             target.rmdir()
         os.replace(restored, target)
     finally:
-        try:
-            staging.rmdir()
-        except OSError:
-            pass
+        # 还原到一半失败时，不在旁边留下一份带学生数据和会话的残缺副本。
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def main(argv: list[str] | None = None) -> int:
