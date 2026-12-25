@@ -14,6 +14,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      - run: python -m unittest discover -s tests
-        env:
-          PYTHONPATH: src
+      - run: pip install uv
+      - run: uv sync --locked
+      - run: uv run ruff check src tests benchmarks deploy
+      - run: uv run pytest -q -n auto

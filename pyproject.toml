@@ -25,3 +25,10 @@ select = ["E4", "E7", "E9", "F", "B"]
 # 只收集本仓库的测试：upstream-repos/ 是参考用的第三方仓库，不是这里的测试。
 testpaths = ["tests"]
 pythonpath = ["src", "."]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-xdist>=3.9.0",
+    "ruff>=0.17.8",
+]
