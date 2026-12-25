@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import resource
 from pathlib import Path
 
 from picopg.server.bootstrap.app import build_server
@@ -59,12 +60,28 @@ def build_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+#: 每台设备有一两路一直开着的事件流；用完描述符，连保存都会失败。
+OPEN_FILES = 65536
+
+
+def raise_open_file_limit() -> None:
+    """系统给的默认值常常只有 1024：在允许的范围内调高，不用每处部署各记着配。"""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    wanted = OPEN_FILES if hard == resource.RLIM_INFINITY else min(OPEN_FILES, hard)
+    if soft != resource.RLIM_INFINITY and soft < wanted:
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (wanted, hard))
+        except (OSError, ValueError) as error:
+            logger.warning("cannot raise the open file limit from %d: %s", soft, error)
+
+
 def main(argv: list[str] | None = None) -> int:
     arguments = build_arguments(argv)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    raise_open_file_limit()
     write_client_log_to(arguments.data / "logs" / "client.log")
     token = load_token(arguments.data, arguments.token)
     try:

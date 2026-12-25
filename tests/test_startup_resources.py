@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
+import fcntl
 import io
 import json
+import resource
+import socket
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
+from picopg.server.__main__ import raise_open_file_limit
 from picopg.server.bootstrap.config import claim_data_directory
 from picopg.server.domains.ai.agent import load_teaching
 from picopg.server.domains.ai.prompts_loader import load_prompt
 from picopg.server.domains.content.lessons import LessonIndex
 from picopg.server.domains.content.releases import PlaygroundRelease
+from picopg.server.platform.http.context import HttpExchange
 
 
 class StartupResourceTest(unittest.TestCase):
@@ -60,6 +66,30 @@ class StartupResourceTest(unittest.TestCase):
         reads = Packages.reads
         index.knowledge()
         assert Packages.reads == reads, "a good outline is read once"
+
+    def test_the_server_raises_a_low_open_file_limit(self) -> None:
+        limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (256, limits[1]))
+            raise_open_file_limit()
+            assert resource.getrlimit(resource.RLIMIT_NOFILE)[0] > 256
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, limits)
+
+    def test_a_connection_beyond_the_first_1024_files_is_still_seen_as_open(self) -> None:
+        limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+        ours, theirs = socket.socketpair()
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (2048, limits[1]))
+            high = socket.socket(fileno=fcntl.fcntl(ours.fileno(), fcntl.F_DUPFD, 1500))
+            handler = SimpleNamespace(command="GET", path="/", connection=high)
+            assert not HttpExchange(handler).is_client_disconnected()
+            theirs.close()
+            assert HttpExchange(handler).is_client_disconnected()
+            high.close()
+        finally:
+            ours.close()
+            resource.setrlimit(resource.RLIMIT_NOFILE, limits)
 
     def test_one_data_directory_has_one_server(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

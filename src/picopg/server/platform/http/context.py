@@ -182,8 +182,10 @@ class HttpExchange:
         """请求体已经读完：连接上变得可读而读不到字节，就是客户端关了连接。"""
         connection = self._handler.connection
         try:
-            readable, _, _ = select.select([connection], [], [], 0)
-            return bool(readable) and connection.recv(1, socket.MSG_PEEK) == b""
+            # 不用 select：它不认 1024 以上的描述符，连着的设备一多就会把每个人都当成走了。
+            poll = select.poll()
+            poll.register(connection, select.POLLIN)
+            return bool(poll.poll(0)) and connection.recv(1, socket.MSG_PEEK) == b""
         except (OSError, ValueError):
             return True
 

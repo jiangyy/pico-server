@@ -41,8 +41,7 @@ class FileReplicaLogStore(ReplicaLogStore):
     opening the store cuts it off. A store written by the earlier single-document format is
     migrated once on open and the old document is kept beside it.
 
-    shortcut: one process owns the directory; add a file lock before allowing
-    multiple server processes to open the same store.
+    One process owns the directory; the server claims its whole data directory before opening it.
     """
 
     def __init__(self, root: Path) -> None:
