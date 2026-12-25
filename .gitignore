@@ -11,3 +11,4 @@ site/
 # 外部参考仓库（学习分析领域开源项目），仅本地阅读，不进库。
 # 见 upstream-repos/README.md 的调研结论。
 upstream-repos/
+*.egg-info/
