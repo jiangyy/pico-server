@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
@@ -13,6 +14,8 @@ from dataclasses import dataclass, field
 from picopg.replica import Position, ReplicaLogStore
 from picopg.server.domains.learner.reducer import Learner
 from picopg.server.platform.ids import encode_component
+
+logger = logging.getLogger("picopg.server")
 
 PAGE = 128
 
@@ -74,15 +77,17 @@ class LearnerProfiles:
             while True:
                 page = self.store.read(log, after, PAGE)
                 for record in page.records:
-                    data = record.to_value()["data"]
-                    if isinstance(data, dict):
-                        entry.learner.feed(data)
-                    after = record.position
+                    # 先记下读到了这里：证据是设备写的，喂不进去的一条跳过，不让它反复重喂前面的、也不挡住后面的。
+                    after = entry.read[log] = record.position
                     entry.profile = None
+                    data = record.to_value()["data"]
+                    try:
+                        if isinstance(data, dict):
+                            entry.learner.feed(data)
+                    except Exception:
+                        logger.exception("skipping learning evidence %s:%s", log, record.id)
                 if not page.has_more or not page.records:
                     break
-            if after is not None:
-                entry.read[log] = after
         return entry
 
     def _logs(self, principal_id: str) -> list[str]:

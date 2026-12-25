@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 from picopg.replica import ReplicatedRecord, record_id_of
 from picopg.replica.file_store import FileReplicaLogStore
@@ -405,6 +406,34 @@ class LearnerProfilesTest(unittest.TestCase):
             self.assertEqual(list(small.entries), ["other"])
             self.assertEqual(small.profile("student"), before)
             self.assertEqual(len(small.activity("student")), 100)
+
+    def test_evidence_that_cannot_be_read_is_skipped_once(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            store = FileReplicaLogStore(Path(temporary))
+            log = evidence_log_id("student", "laptop")
+            solved = {"kind": "run.finished", "solved": True}
+            for data in (
+                answer("pass", ["for"], "2026-11-01T10:00:00Z"),
+                evidence({"kind": "coach.episode", "outcome": [], "concept": "for"}, "2026-11-01T11:00:00Z"),
+                evidence(solved, "0001-01-01T00:00:00+01:00"),
+                evidence(solved, "9999-12-31T23:00:00Z"),
+                answer("pass", ["for"], "2026-11-01T12:00:00Z"),
+            ):
+                head = store.head(log)
+                store.append(log, head, (ReplicatedRecord(record_id_of(log, head, (), frozen(data)), log, head, (), frozen(data)),))
+            profiles = LearnerProfiles(store, lambda: KNOWLEDGE)
+            feed, broken = Learner.feed, []
+
+            def fails_once(learner, record):
+                if not broken and record["payload"]["data"]["kind"] == "coach.episode":
+                    broken.append(record)
+                    raise TypeError("unexpected shape")
+                feed(learner, record)
+
+            with mock.patch.object(Learner, "feed", fails_once), self.assertLogs("picopg.server", "ERROR"):
+                profiles.profile("student")
+            self.assertEqual(rows(profiles.profile("student"))["for"]["answers"], {"pass": 2}, "nothing is counted twice")
+            self.assertEqual(LearnerProfiles(store, lambda: KNOWLEDGE).profile("student"), profiles.profile("student"))
 
 
 if __name__ == "__main__":

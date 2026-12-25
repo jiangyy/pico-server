@@ -125,7 +125,7 @@ class Learner:
         if not isinstance(data, Mapping):
             return
         # 设备写的时间：规范成固定宽度的 UTC，之后的比较、排序与复习时间都按它；格式不对就当没有时间。
-        at = client_instant(record.get("recordedAt"))
+        at = _instant(record.get("recordedAt"))
         self.last_active = max(self.last_active or "", at or "") or None
         subject = record.get("subject") if isinstance(record.get("subject"), Mapping) else {}
         course = str(subject.get("playgroundId", ""))
@@ -183,7 +183,7 @@ class Learner:
                     self.attempts = [self.attempts[0] + data["attempt"], self.attempts[1] + 1]
             if is_int(data.get("asked")):
                 self.asked = [self.asked[0] + data["asked"], self.asked[1] + 1]
-        elif kind == "coach.episode" and data.get("outcome") in EPISODE_OUTCOMES:
+        elif kind == "coach.episode" and str(data.get("outcome")) in EPISODE_OUTCOMES:
             self._feed_episode(data, course, key, at)
         elif kind == "coach.lacks" and isinstance(data.get("lacks"), (list, tuple)):
             self._feed_lacks(data["lacks"], course, key)
@@ -558,6 +558,15 @@ def _mean(total_and_count: list[int]) -> float | None:
 
 def _int(value: object) -> int:
     return value if is_int(value) else -1
+
+
+def _instant(value: object) -> str | None:
+    """换算不了的、或加上复习间隔会超出日历的，当没有时间。"""
+    try:
+        at = client_instant(value)
+    except OverflowError:
+        return None
+    return None if at is None or at >= "9999" else at
 
 
 def _parse(value: str) -> datetime:
