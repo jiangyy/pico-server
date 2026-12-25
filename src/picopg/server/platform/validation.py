@@ -114,6 +114,10 @@ def client_instant(value: object) -> str | None:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
-    if parsed.tzinfo is None or not 1 <= parsed.year <= 9999:
+    if parsed.tzinfo is None:
         return None
-    return parsed.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    try:
+        instant = parsed.astimezone(timezone.utc)
+    except OverflowError:
+        return None
+    return instant.isoformat(timespec="milliseconds").replace("+00:00", "Z")

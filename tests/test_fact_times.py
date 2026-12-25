@@ -9,6 +9,7 @@ from picopg.replica import Position, ReplicatedRecord, record_id_of
 from picopg.replica.file_store import FileReplicaLogStore
 from picopg.server.domains.review.comments import CommentPublisher
 from picopg.server.domains.submissions.protocol import SubmissionError, decode_request
+from picopg.server.platform.validation import client_instant
 
 REVISION = Position("principal/s/draft/hanoi/revision/A", "rev-1")
 
@@ -18,6 +19,13 @@ def request(extra: dict) -> ReplicatedRecord:
     data = {"type": "submission.requested", "submissionId": "sub-1", "playgroundId": "hanoi",
             "revision": {"logId": REVISION.log_id, "recordId": REVISION.record_id}, **extra}
     return ReplicatedRecord(id=record_id_of(log_id, None, (REVISION,), data), log_id=log_id, parent=None, requires=(REVISION,), data=data)
+
+
+class ClientInstantTest(unittest.TestCase):
+    def test_a_time_that_utc_cannot_hold_is_not_a_time(self) -> None:
+        assert client_instant("0001-01-01T00:00:00+01:00") is None
+        assert client_instant("9999-12-31T23:59:59-01:00") is None
+        assert client_instant("2026-10-29T14:00:00+08:00") == "2026-10-29T06:00:00.000Z"
 
 
 class SubmissionTimeTest(unittest.TestCase):

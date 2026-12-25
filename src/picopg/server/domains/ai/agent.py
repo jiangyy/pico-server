@@ -162,7 +162,7 @@ class CourseAgentService:
             encoded = json.dumps(course, ensure_ascii=False, separators=(",", ":"))
             system += "\n\n本课的讲解要点（JSON）：\n" + encoded
         numbered = "\n".join(
-            f"{index}| {line}" for index, line in enumerate(source.splitlines()[:400], 1)
+            f"{index}| {line}" for index, line in enumerate(source.rstrip("\n").split("\n")[:400], 1)
         )
         chat = [
             {"role": "system", "content": system + _learner(learner)},
