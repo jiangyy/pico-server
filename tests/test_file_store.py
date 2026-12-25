@@ -76,6 +76,13 @@ class FileStoreTest(unittest.TestCase):
             assert reopened.append("log", records[-1].position, after).kind == "accepted"
             assert FileReplicaLogStore(root).head("log") == after[0].position
 
+    def test_unicode_line_separators_in_a_record_do_not_break_reopening(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            record = _record("log\u2028", None, {"source": "a\u2028b\u2029c\u0085d\x1ce\r\nf"})
+            assert FileReplicaLogStore(root).append(record.log_id, None, (record,)).kind == "accepted"
+            assert FileReplicaLogStore(root).read(record.log_id, None, 1).records == (record,)
+
     def test_a_crash_after_the_header_or_inside_it_reopens_cleanly(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

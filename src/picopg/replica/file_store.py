@@ -278,7 +278,8 @@ def _read_log(path: Path) -> tuple[str, tuple[ReplicatedRecord, ...]] | None:
             output.flush()
             os.fsync(output.fileno())
         data = data[:complete]
-    lines = data.decode("utf-8").splitlines()
+    # 只认 \n：splitlines 还会在 U+2028、U+2029、U+0085 处断开，而它们可以原样出现在学生的代码里。
+    lines = data.decode("utf-8").split("\n")[:-1]
     if not lines:
         return None
     header = strict_json_loads(lines[0])
