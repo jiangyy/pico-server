@@ -5,10 +5,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+from picopg.server.domains.assignments.protocol import parse_time
 from picopg.server.domains.drafts.protocol import decode_revision
+from picopg.server.platform.persistence.packages import validate_playground_id
 from picopg.server.platform.persistence.reads import find_record
 from picopg.server.domains.submissions.logs import request_scope
-from picopg.server.platform.validation import optional_time, require_non_blank_position, require_non_blank_text
+from picopg.server.platform.validation import require_non_blank_position, require_non_blank_text
 from picopg.replica import Position, ReplicaLogStore, ReplicatedRecord
 
 
@@ -41,9 +43,13 @@ def decode_request(record: ReplicatedRecord) -> SubmissionRequest:
     submission_id = require_non_blank_text(
         data.get("submissionId"), "submissionId", error_type=SubmissionError
     )
-    playground_id = require_non_blank_text(
-        data.get("playgroundId"), "playgroundId", error_type=SubmissionError
-    )
+    submitted_at = data.get("submittedAt")
+    try:
+        playground_id = validate_playground_id(data.get("playgroundId"))
+        if submitted_at is not None:
+            parse_time(submitted_at, "submittedAt")
+    except ValueError as error:
+        raise SubmissionError(str(error)) from error
     revision = require_non_blank_position(
         data.get("revision"), "revision", error_type=SubmissionError
     )
@@ -52,7 +58,7 @@ def decode_request(record: ReplicatedRecord) -> SubmissionRequest:
     assignment = data.get("assignmentId")
     return SubmissionRequest(
         record.position, principal_id, replica_id, submission_id, playground_id, revision,
-        submitted_at=optional_time(data.get("submittedAt"), "submittedAt", error_type=SubmissionError),
+        submitted_at=submitted_at,
         assignment_id=None if assignment is None else require_non_blank_text(
             assignment, "assignmentId", error_type=SubmissionError
         ),

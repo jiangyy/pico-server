@@ -30,7 +30,10 @@ class AssignmentRevision:
     ai: bool = True
 
     def accepts(self, at: datetime) -> bool:
-        return self.opens_at <= at and (self.closes_at is None or at < self.closes_at)
+        return self.opens_at <= at and not self.closed(at)
+
+    def closed(self, at: datetime) -> bool:
+        return self.closes_at is not None and at >= self.closes_at
 
     def late(self, at: datetime) -> bool:
         return self.due_at is not None and at > self.due_at

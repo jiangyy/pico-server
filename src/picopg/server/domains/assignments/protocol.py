@@ -50,7 +50,10 @@ def parse_time(value: object, name: str) -> datetime:
         raise AssignmentError(f"{name} must be an ISO 8601 time") from error
     if parsed.tzinfo is None:
         raise AssignmentError(f"{name} must carry a time zone")
-    return parsed.astimezone(timezone.utc)
+    try:
+        return parsed.astimezone(timezone.utc)
+    except OverflowError as error:
+        raise AssignmentError(f"{name} is out of range") from error
 
 
 def optional_time(value: object, name: str) -> datetime | None:
