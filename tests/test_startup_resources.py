@@ -9,6 +9,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
+from picopg.server.bootstrap.config import claim_data_directory
 from picopg.server.domains.ai.agent import load_teaching
 from picopg.server.domains.ai.prompts_loader import load_prompt
 from picopg.server.domains.content.lessons import LessonIndex
@@ -59,6 +60,15 @@ class StartupResourceTest(unittest.TestCase):
         reads = Packages.reads
         index.knowledge()
         assert Packages.reads == reads, "a good outline is read once"
+
+    def test_one_data_directory_has_one_server(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            data = Path(temporary) / "data"
+            held = claim_data_directory(data)
+            with self.assertRaisesRegex(ValueError, "already using"):
+                claim_data_directory(data)
+            held.close()
+            claim_data_directory(data).close()
 
 
 if __name__ == "__main__":

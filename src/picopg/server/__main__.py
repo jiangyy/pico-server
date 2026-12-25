@@ -9,6 +9,7 @@ from pathlib import Path
 
 from picopg.server.bootstrap.app import build_server
 from picopg.server.bootstrap.config import (
+    claim_data_directory,
     load_ai_budget,
     load_ai_services,
     load_bindings,
@@ -67,6 +68,7 @@ def main(argv: list[str] | None = None) -> int:
     write_client_log_to(arguments.data / "logs" / "client.log")
     token = load_token(arguments.data, arguments.token)
     try:
+        claim = claim_data_directory(arguments.data)
         bindings = load_bindings(arguments.binding, arguments.binding_config)
         principal_sessions, principal_accounts = load_principals(arguments.principal_config)
         submission_tag_writer = load_submission_tag_writer(arguments.submission_repositories)
@@ -107,6 +109,7 @@ def main(argv: list[str] | None = None) -> int:
         pass
     finally:
         server.server_close()
+        claim.close()
     return 0
 
 

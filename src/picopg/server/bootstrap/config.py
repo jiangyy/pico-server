@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import os
 import secrets
 from pathlib import Path
+from typing import TextIO
 
 from picopg.server.domains.ai import (
     AiBudget,
@@ -156,6 +158,18 @@ def load_submission_tag_writer(path: Path | None) -> SubmissionTagWriter | None:
         for playground_id, repository in raw.items()
     }
     return GitSubmissionTagWriter(repositories)
+
+
+def claim_data_directory(data_dir: Path) -> TextIO:
+    """一份数据只能有一个 Server：两个进程各按自己内存里的头追加，日志就断了，下次谁也打不开。拿着返回的文件，进程一结束锁就放开。"""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    held = open(data_dir / "server.lock", "a", encoding="utf-8")
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        held.close()
+        raise ValueError(f"another server is already using {data_dir}") from None
+    return held
 
 
 def load_token(data_dir: Path, argument: str | None) -> str:
