@@ -60,7 +60,8 @@ class FileSessionRegistry:
         self._token = token
         self._ttl = ttl_seconds
         self._lock = RLock()
-        self._replicas: dict[tuple[str, str], str] = {}
+        #: 每个 Principal 的设备（凭据的摘要）各是哪个 Replica。每次同步都要问，不能扫全校。
+        self._replicas: dict[str, dict[str, str]] = {}
         self._sessions: dict[str, tuple[AuthenticatedReplica, int]] = {}
         self._operators: dict[str, int] = {}
         self._load()
@@ -75,16 +76,15 @@ class FileSessionRegistry:
         device_digest = _digest(raw_device)
         with self._lock:
             self._prune()
-            key = (principal_id, device_digest)
-            replica_id = self._replicas.get(key)
+            devices = self._replicas.setdefault(principal_id, {})
+            replica_id = devices.get(device_digest)
             if replica_id is None:
-                known = self.replicas(principal_id)
                 while True:
                     candidate = f"r-{self._token(12)}"
-                    if candidate not in known:
+                    if candidate not in devices.values():
                         replica_id = candidate
                         break
-                self._replicas[key] = replica_id
+                devices[device_digest] = replica_id
             session_token = self._new_token(self._sessions)
             expires_at = int(self._now()) + self._ttl
             identity = AuthenticatedReplica(principal_id, replica_id)
@@ -146,11 +146,7 @@ class FileSessionRegistry:
 
     def replicas(self, principal_id: str) -> frozenset[str]:
         with self._lock:
-            return frozenset(
-                replica_id
-                for (owner, _device), replica_id in self._replicas.items()
-                if owner == principal_id
-            )
+            return frozenset(self._replicas.get(principal_id, {}).values())
 
     def _new_token(self, entries: Mapping[str, object]) -> str:
         while True:
@@ -181,8 +177,7 @@ class FileSessionRegistry:
                 raise ValueError("session document shape is invalid")
             if raw["schema"] != 1:
                 raise ValueError("session document schema is invalid")
-            replicas: dict[tuple[str, str], str] = {}
-            identities: set[tuple[str, str]] = set()
+            replicas: dict[str, dict[str, str]] = {}
             for item in raw["replicas"]:
                 if not isinstance(item, dict) or set(item) != {"principalId", "deviceDigest", "replicaId"}:
                     raise ValueError("replica registration is invalid")
@@ -191,12 +186,10 @@ class FileSessionRegistry:
                 replica_id = require_text(item["replicaId"], "replicaId")
                 if len(device_digest) != 64:
                     raise ValueError("deviceDigest is invalid")
-                key = (principal_id, device_digest)
-                identity = (principal_id, replica_id)
-                if key in replicas or identity in identities:
+                devices = replicas.setdefault(principal_id, {})
+                if device_digest in devices or replica_id in devices.values():
                     raise ValueError("replica registration is duplicated")
-                replicas[key] = replica_id
-                identities.add(identity)
+                devices[device_digest] = replica_id
             sessions: dict[str, tuple[AuthenticatedReplica, int]] = {}
             for item in raw["sessions"]:
                 if not isinstance(item, dict) or set(item) != {"digest", "principalId", "replicaId", "expiresAt"}:
@@ -209,10 +202,7 @@ class FileSessionRegistry:
                 expires_at = item["expiresAt"]
                 if len(digest) != 64 or type(expires_at) is not int:
                     raise ValueError("session is invalid")
-                if identity.replica_id not in {
-                    replica for (owner, _device), replica in replicas.items()
-                    if owner == identity.principal_id
-                }:
+                if identity.replica_id not in replicas.get(identity.principal_id, {}).values():
                     raise ValueError("session references an unknown Replica")
                 if digest in sessions:
                     raise ValueError("session is duplicated")
@@ -240,7 +230,8 @@ class FileSessionRegistry:
             "schema": 1,
             "replicas": [
                 {"principalId": principal, "deviceDigest": device, "replicaId": replica}
-                for (principal, device), replica in sorted(self._replicas.items())
+                for principal, devices in sorted(self._replicas.items())
+                for device, replica in sorted(devices.items())
             ],
             "sessions": [
                 {
