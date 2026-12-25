@@ -83,7 +83,7 @@ The submission repositories in `config/submissions.json` only need `git init`; t
 
 ### AI
 
-- The model runs in its own loopback process, `pico-ai` (Node 24, port 8002). Copy `package.json`, `package-lock.json`, `apps/ai/` and `apps/shared/dsh.ts` from the web repository to `~/pico-ai/`, run `npm ci --omit=dev --ignore-scripts` there, and install `deploy/pico-ai.service`. `~/.config/picopg/ai.env` (mode `0600`) holds `DEEPSEEK_API_KEY`, and optionally `DEEPSEEK_MODEL`, `DEEPSEEK_BASE_URL` and `PICO_AI_PORT`; `PICO_ASK_MODEL` and `PICO_ASK_BASE_URL` give students' own programs a separate model, such as a local Ollama one. Never expose the port through nginx: this server does the sign-in and the budget.
+- The model runs in its own loopback process, `pico-ai` (Node 24, port 8002). Copy `package.json`, `package-lock.json`, `apps/ai/`, `apps/shared/dsh.ts` and `apps/shared/ask.ts` from the web repository to `~/pico-ai/`, run `npm ci --omit=dev --ignore-scripts` there, and install `deploy/pico-ai.service`. `~/.config/picopg/ai.env` (mode `0600`) holds `DEEPSEEK_API_KEY`, and optionally `DEEPSEEK_MODEL`, `DEEPSEEK_BASE_URL` and `PICO_AI_PORT`; `PICO_ASK_MODEL` and `PICO_ASK_BASE_URL` give students' own programs a separate model, such as a local Ollama one. Never expose the port through nginx: this server does the sign-in and the budget.
 - `PICOPG_AI_URL=http://127.0.0.1:8002` in `server.env` turns the AI on. `PICOPG_AI_PRINCIPALS` lists the pilot students **and the teacher** (comment drafts use the same gate).
 - Release order: `pico-ai`, then this server, then the site. Pages opened before the release lose the AI until they are refreshed.
 - `PICOPG_AI_HOURLY` (requests per principal, default 120) and `PICOPG_AI_DAILY_TOKENS` (whole server) set to what the pilot may spend.
@@ -97,5 +97,5 @@ The submission repositories in `config/submissions.json` only need `git init`; t
 
 ### During the pilot
 
-- Daily: `journalctl --user -u picopg` for `learner profile failed`, `course agent` and `ai.limited` lines.
+- Daily: `journalctl --user -u picopg` for `learner profile failed`, `skipping learning evidence`, `ai turn failed` and ` 429 ` lines.
 - Weekly: backup off-host (see above), and look at 班级学情 with the teacher — whether shaky/solid matches what the teacher sees in class is the check on the profile rules.
