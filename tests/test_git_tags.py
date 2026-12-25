@@ -27,6 +27,8 @@ class GitSubmissionTagWriterTest(unittest.TestCase):
             files = git(repository, "show", "--name-only", "--format=", second).split()
             self.assertEqual(len(files), 1)
             self.assertEqual(git(repository, "show", f"{second}:{files[0]}"), "print(2)\n")
+            self.assertEqual(git(repository, "log", "-1", "--format=%B", second).strip(), "PicoPG submission s2")
+            writer.create(idempotency_key="c", submission_id="x" * 2_000_000, playground_id="hanoi", revision=None, source="print(3)\n")
 
 
 class FailingFirstTags:

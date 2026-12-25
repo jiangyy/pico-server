@@ -60,7 +60,6 @@ class GitSubmissionTagWriter:
                 environment=environment,
             )
             tree = self._run(repository, "write-tree", environment=environment).stdout.decode().strip()
-        message = f"PicoPG submission {submission_id}"
         identity = {
             "GIT_AUTHOR_NAME": "PicoPG Server",
             "GIT_AUTHOR_EMAIL": "server@picopg.invalid",
@@ -71,9 +70,9 @@ class GitSubmissionTagWriter:
             repository,
             "commit-tree",
             tree,
-            "-m",
-            message,
             environment=identity,
+            # 从标准输入给：submissionId 是客户端写的，太长时放在命令行上会让 git 一直起不来。
+            input=f"PicoPG submission {submission_id}\n".encode("utf-8"),
         ).stdout.decode().strip()
         created = self._run(repository, "tag", tag, commit, check=False)
         if created.returncode != 0:
