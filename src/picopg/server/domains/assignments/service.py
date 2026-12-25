@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import secrets
 import threading
 from collections.abc import Callable, Iterable, Mapping
@@ -26,7 +27,10 @@ from picopg.server.domains.classroom.roster import TeachingDirectory
 from picopg.server.domains.content.releases import PlaygroundRelease
 from picopg.server.platform.persistence.writer import LogWriter
 from picopg.server.platform.persistence.projector import LogCursorProjector
+from picopg.server.platform.persistence.reads import read_all
 from picopg.server.platform.validation import require_non_blank_text
+
+logger = logging.getLogger("picopg.server")
 
 MAX_TITLE = 120
 MAX_INSTRUCTIONS = 4_000
@@ -61,6 +65,13 @@ class AssignmentService:
         self._lock = threading.Lock()
         self._projector = LogCursorProjector()
         self._revisions: dict[str, AssignmentRevision] = {}
+        # 每个学生的 Feed 里，每份作业最后写的是哪个 Revision；用到时从 Feed 读出。
+        self._fed: dict[str, dict[str, str]] = {}
+        try:
+            with self._lock:
+                self._feed_unlocked()
+        except Exception:
+            logger.exception("cannot complete the assignment feeds")
 
     def publish(self, teacher: str, body: object) -> AssignmentRevision:
         fields = _body(body, _PUBLISH, required=("classId", "playgroundId", "title"))
@@ -170,6 +181,7 @@ class AssignmentService:
 
     def _append(self, revision: AssignmentRevision) -> AssignmentRevision:
         with self._lock:
+            self._feed_unlocked()
             for other in self._current_unlocked().values():
                 if (
                     other.assignment_id != revision.assignment_id
@@ -183,10 +195,23 @@ class AssignmentService:
             published = decode_published(record, revision.class_id)
             self._revisions[published.assignment_id] = published
             self._projector.advance(log_id, record.position)
-            # Feed 是投影：班级 Log 已经是事实，Feed 写到一半也能从它重建。
-            for student in published.assignees:
-                self._log.add(feed_log_id(student), assigned_data(published))
+            self._feed_unlocked()
             return published
+
+    def _feed_unlocked(self) -> None:
+        """Feed 是投影，班级 Log 才是事实：哪个学生的 Feed 里不是此刻的 Revision 就补上。
+        启动时和每次发布前后都做，发布到一半断掉的，剩下的学生也收得到。"""
+        for revision in self._current_unlocked().values():
+            for student in revision.assignees:
+                fed = self._fed.get(student)
+                if fed is None:
+                    fed = self._fed[student] = {
+                        str(record.data["assignmentId"]): str(record.data["revision"])
+                        for record in read_all(self._store, feed_log_id(student))
+                    }
+                if fed.get(revision.assignment_id) != revision.revision:
+                    self._log.add(feed_log_id(student), assigned_data(revision))
+                    fed[revision.assignment_id] = revision.revision
 
 
 def _checked(revision: AssignmentRevision) -> AssignmentRevision:

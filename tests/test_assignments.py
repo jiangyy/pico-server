@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import tempfile
 import threading
 import unittest
@@ -132,6 +133,53 @@ class AssignmentTest(unittest.TestCase):
         self.assertEqual(counted_at(_iso(DUE), DUE + timedelta(hours=2)), DUE + timedelta(hours=2))
         self.assertEqual(counted_at(_iso(DUE + timedelta(hours=1)), DUE), DUE)
         self.assertEqual(counted_at(None, DUE), DUE)
+
+    def test_a_wrong_device_clock_never_costs_a_student_who_was_in_time(self) -> None:
+        published = self._publish(opensAt=_iso(DUE - timedelta(hours=1)), closesAt=_iso(DUE))
+        # 时钟慢 5 分钟，开始后 2 分钟交；时钟快 4 分钟，截止前 2 分钟交。
+        _submit(self.store, "s1", published.assignment_id, DUE - timedelta(minutes=63))
+        self._judge(DUE - timedelta(minutes=58))
+        _submit(self.store, "s2", published.assignment_id, DUE + timedelta(minutes=2))
+        receipts = self._judge(DUE - timedelta(minutes=2))
+        self.assertEqual([(item.status, item.late, item.code) for item in receipts], [("completed", False, None)] * 2)
+        # 收到时还没开始，设备说开始了也不算。
+        self.store = FileReplicaLogStore(Path(self.temporary.name) / "early")
+        _submit(self.store, "s1", published.assignment_id, DUE - timedelta(minutes=59))
+        self.assertEqual([item.code for item in self._judge(DUE - timedelta(minutes=61))], ["assignment.not_open"])
+
+    def test_a_time_no_calendar_holds_fails_alone(self) -> None:
+        published = self._publish()
+        requests = _submit(self.store, "s1", published.assignment_id, DUE)
+        [first] = read_all(self.store, requests)
+        broken = {**first.data, "submissionId": "broken", "submittedAt": "0001-01-01T00:00:00+01:00"}
+        self.store.append(requests, first.position, (_record(requests, first.position, first.requires, broken),))
+        _submit(self.store, "s1", published.assignment_id, DUE, "print(2)\n")
+        # 它后面的一份照样处理，全班的列表也照样读得出。
+        self.assertEqual([item.status for item in self._judge(DUE)], ["completed", "completed"])
+
+    def test_feeds_left_half_written_are_completed(self) -> None:
+        write = self.store.append
+
+        def append(log_id, head, records):
+            if log_id == feed_log_id("s2"):
+                raise ReplicaLogFileError("disk is full")
+            return write(log_id, head, records)
+
+        self.store.append = append  # type: ignore[method-assign]
+        with self.assertRaises(ReplicaLogFileError):
+            self._publish()
+        self.store.append = write  # type: ignore[method-assign]
+        self.assertEqual([len(read_all(self.store, feed_log_id(student))) for student in ("s1", "s2")], [1, 0])
+        # 重启，或老师再点一次（那份已经在收，所以拒绝），都把没收到的学生补上；收到过的不重复。
+        root = Path(self.temporary.name)
+        shutil.copytree(root / "replica", root / "restarted")
+        restarted = FileReplicaLogStore(root / "restarted")
+        AssignmentService(LogWriter(restarted), _directory, lambda: RELEASES, self.clock)
+        with self.assertRaises(AssignmentConflict):
+            self._publish()
+        for store in (restarted, self.store):
+            [one], [two] = (read_all(store, feed_log_id(student)) for student in ("s1", "s2"))
+            self.assertEqual(one.data, two.data)
 
     def test_receipts_say_late_closed_and_not_assigned(self) -> None:
         published = self._publish(closesAt=_iso(DUE + timedelta(days=1)))
