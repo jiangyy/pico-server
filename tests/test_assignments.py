@@ -157,6 +157,26 @@ class AssignmentTest(unittest.TestCase):
         # 它后面的一份照样处理，全班的列表也照样读得出。
         self.assertEqual([item.status for item in self._judge(DUE)], ["completed", "completed"])
 
+    def test_two_teachers_changing_different_things_at_once_keep_both(self) -> None:
+        published = self._publish()
+        later, others = _iso(DUE + timedelta(days=1)), []
+
+        def directory():
+            # 第一位老师的修改做到一半，第二位的修改进来了。
+            if not others:
+                others.append(threading.Thread(
+                    target=lambda: self.service.revise("t1", published.assignment_id, {"dueAt": later}), daemon=True,
+                ))
+                others[0].start()
+                others[0].join(0.2)
+            return _directory()
+
+        self.service._directory = directory
+        self.service.revise("t1", published.assignment_id, {"ai": False})
+        others[0].join(2)
+        latest = self.service.latest(published.assignment_id)
+        self.assertEqual((latest.ai, latest.due_at), (False, DUE + timedelta(days=1)))
+
     def test_feeds_left_half_written_are_completed(self) -> None:
         write = self.store.append
 

@@ -112,15 +112,11 @@ class AssignmentService:
                 ai=_flag(fields.get("ai", True)),
             )
         )
-        return self._append(revision)
+        with self._lock:
+            return self._append_unlocked(revision)
 
     def revise(self, teacher: str, assignment_id: str, body: object) -> AssignmentRevision:
         fields = _body(body, _REVISE, required=())
-        current = self.latest(assignment_id)
-        if current is None or not any(
-            item.class_id == current.class_id for item in self._directory().classes_of(teacher)
-        ):
-            raise AssignmentNotFound("assignment not found")
         changes: dict[str, object] = {
             "teacher": teacher,
             "published_at": time_value(self._clock()) or "",
@@ -137,7 +133,14 @@ class AssignmentService:
             changes["closes_at"] = optional_time(fields["closesAt"], "closesAt")
         if "ai" in fields:
             changes["ai"] = _flag(fields["ai"])
-        return self._append(_checked(replace(current, **changes)))
+        # 读当前的 Revision 与写下一份之间不放锁：两位老师同时改不同的项，谁都不会盖掉谁。
+        with self._lock:
+            current = self._current_unlocked().get(assignment_id)
+            if current is None or not any(
+                item.class_id == current.class_id for item in self._directory().classes_of(teacher)
+            ):
+                raise AssignmentNotFound("assignment not found")
+            return self._append_unlocked(_checked(replace(current, **changes)))
 
     def latest(self, assignment_id: str) -> AssignmentRevision | None:
         with self._lock:
@@ -179,24 +182,23 @@ class AssignmentService:
             self._projector.catch_up_log(self._store, log_id, apply_record)
         return self._revisions
 
-    def _append(self, revision: AssignmentRevision) -> AssignmentRevision:
-        with self._lock:
-            self._feed_unlocked()
-            for other in self._current_unlocked().values():
-                if (
-                    other.assignment_id != revision.assignment_id
-                    and other.playground_id == revision.playground_id
-                    and set(other.assignees) & set(revision.assignees)
-                    and other.overlaps(revision)
-                ):
-                    raise AssignmentConflict(f"“{other.title}” is still open for this course")
-            log_id = class_assignments_log_id(revision.class_id)
-            record = self._log.add(log_id, published_data(revision))
-            published = decode_published(record, revision.class_id)
-            self._revisions[published.assignment_id] = published
-            self._projector.advance(log_id, record.position)
-            self._feed_unlocked()
-            return published
+    def _append_unlocked(self, revision: AssignmentRevision) -> AssignmentRevision:
+        self._feed_unlocked()
+        for other in self._current_unlocked().values():
+            if (
+                other.assignment_id != revision.assignment_id
+                and other.playground_id == revision.playground_id
+                and set(other.assignees) & set(revision.assignees)
+                and other.overlaps(revision)
+            ):
+                raise AssignmentConflict(f"“{other.title}” is still open for this course")
+        log_id = class_assignments_log_id(revision.class_id)
+        record = self._log.add(log_id, published_data(revision))
+        published = decode_published(record, revision.class_id)
+        self._revisions[published.assignment_id] = published
+        self._projector.advance(log_id, record.position)
+        self._feed_unlocked()
+        return published
 
     def _feed_unlocked(self) -> None:
         """Feed 是投影，班级 Log 才是事实：哪个学生的 Feed 里不是此刻的 Revision 就补上。
