@@ -7,6 +7,7 @@ append to it. One Log per Draft, so read grants stay per Draft like the Decision
 from __future__ import annotations
 
 import re
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Union
@@ -85,6 +86,7 @@ class CommentPublisher:
         self._log = log
         self._store = log.store
         self._clock = clock
+        self._publishing = threading.Lock()
 
     def add(self, principal_id: str, draft_id: str, author: str, text: str) -> Position:
         return self._add(principal_id, draft_id, author, text)
@@ -127,7 +129,8 @@ class CommentPublisher:
         items: tuple[Mapping[str, object], ...],
         publication: str,
     ) -> tuple[Position, ...]:
-        """一轮批改整份公开：所有批注同一次追加、同一个时刻和发布 id，学生要么一条都没看到，要么一次看到全部。"""
+        """一轮批改整份公开：所有批注同一次追加、同一个时刻和发布 id，学生要么一条都没看到，要么一次看到全部。
+        同一个 publication 只公开一次：连点两次、或上次公开后没来得及清掉草稿，都交回已经公开的那一轮。"""
         principal_id = require_non_blank_text(principal_id, "principalId", error_type=CommentError)
         draft_id = _draft_id(draft_id)
         author = require_non_blank_text(author, "author", error_type=CommentError)
@@ -155,7 +158,15 @@ class CommentPublisher:
             for item in items
         ]
         log_id = comment_log_id(principal_id, draft_id)
-        return tuple(record.position for record in self._log.add_all(log_id, bodies))
+        with self._publishing:
+            published = tuple(
+                record.position
+                for record in read_all(self._store, log_id)
+                if isinstance(record.data, Mapping) and record.data.get("publication") == publication
+            )
+            return published or tuple(
+                record.position for record in self._log.add_all(log_id, bodies)
+            )
 
     def _add(
         self,

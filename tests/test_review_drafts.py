@@ -70,6 +70,19 @@ class ReviewDraftTest(unittest.TestCase):
                 self.assertEqual([item["text"] for item in after["comments"]], ["用变量名", "整体不错"])
                 self.assertEqual(len({item["createdAt"] for item in after["comments"]}), 1, "one round, one moment")
                 self.assertEqual(_call(base, path, "t1"), (200, {"draft": None}), "publishing clears the draft")
+
+                # 公开以后、清掉草稿之前断了：老师再公开一次，学生不会看到两遍；这时新写的草稿也不被清掉。
+                workspace, drafts = server.services.teacher_workspace(), server.services.review_drafts
+                first = drafts.save("t1", request.id, [{"text": "第二轮"}])
+                clear, drafts.clear = drafts.clear, lambda *_args: None  # type: ignore[method-assign]
+                self.assertEqual(workspace.publish_review_draft("t1", request.id), 1)
+                drafts.clear = clear  # type: ignore[method-assign]
+                self.assertEqual(workspace.publish_review_draft("t1", request.id), 1)
+                [after] = _call(base, "/api/v1/submissions", "s1")[1]["submissions"]
+                self.assertEqual([item["text"] for item in after["comments"]], ["用变量名", "整体不错", "第二轮"])
+                drafts.save("t1", request.id, [{"text": "第三轮"}])
+                drafts.clear("t1", request.id, first)
+                self.assertEqual(_call(base, path, "t1")[1]["draft"]["comments"], [{"text": "第三轮"}])
             finally:
                 server.shutdown()
                 server.server_close()

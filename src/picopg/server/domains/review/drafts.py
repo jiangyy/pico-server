@@ -6,6 +6,7 @@ Publishing turns the draft into comments and clears it.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
@@ -24,6 +25,8 @@ MAX_TEXT = 2_000
 
 @dataclass(frozen=True, slots=True)
 class ReviewDraft:
+    #: 存下它的那条记录；发布时用它认出“这一份已经公开过了”。
+    id: str
     items: tuple[Mapping[str, object], ...]
     saved_at: str
 
@@ -59,6 +62,7 @@ class ReviewDrafts:
         self._log = log
         self._store = log.store
         self._clock = clock
+        self._lock = threading.Lock()
 
     def get(self, teacher: str, request_record_id: str) -> ReviewDraft | None:
         records = read_all(self._store, draft_log_id(teacher, request_record_id))
@@ -69,19 +73,21 @@ class ReviewDrafts:
         ):
             return None
         data = records[-1].data
-        return ReviewDraft(checked_items(data.get("comments")), str(data.get("savedAt")))
+        return ReviewDraft(records[-1].id, checked_items(data.get("comments")), str(data.get("savedAt")))
 
     def save(self, teacher: str, request_record_id: str, comments: object) -> ReviewDraft:
-        draft = ReviewDraft(checked_items(comments), self._clock())
-        self._write(
-            teacher,
-            request_record_id,
-            {"type": DRAFTED, "comments": draft.items, "savedAt": draft.saved_at},
-        )
-        return draft
+        items, saved_at = checked_items(comments), self._clock()
+        with self._lock:
+            record = self._log.add(
+                draft_log_id(teacher, request_record_id),
+                {"type": DRAFTED, "comments": items, "savedAt": saved_at},
+            )
+        return ReviewDraft(record.id, items, saved_at)
 
-    def clear(self, teacher: str, request_record_id: str) -> None:
-        self._write(teacher, request_record_id, {"type": CLEARED, "clearedAt": self._clock()})
-
-    def _write(self, teacher: str, request_record_id: str, data: Mapping[str, object]) -> None:
-        self._log.add(draft_log_id(teacher, request_record_id), data)
+    def clear(self, teacher: str, request_record_id: str, published: ReviewDraft) -> None:
+        """只清掉刚公开的那一份：公开的同时又存下的新草稿留着。"""
+        log_id = draft_log_id(teacher, request_record_id)
+        with self._lock:
+            head = self._store.head(log_id)
+            if head is not None and head.record_id == published.id:
+                self._log.add(log_id, {"type": CLEARED, "clearedAt": self._clock()})

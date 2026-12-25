@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import secrets
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timezone
 
@@ -244,9 +243,9 @@ class TeacherWorkspaceService:
             submission.request,
             submission.revision,
             draft.items,
-            f"p-{secrets.token_hex(6)}",
+            draft.id,
         )
-        self._review_drafts.clear(teacher, request)
+        self._review_drafts.clear(teacher, request, draft)
         return len(positions)
 
     def _submission_of(self, teacher: str, request_record_id: str) -> Submission:
