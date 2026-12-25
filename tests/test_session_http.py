@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import tempfile
 import threading
 import unittest
@@ -102,6 +103,29 @@ class SessionHttpTest(unittest.TestCase):
                 assert _request(server, "POST", "/api/v1/session", value={"accessCode": "student-code"}, headers={"X-Real-IP": "10.0.0.7"})[0] == 201
                 now[0] = 61
                 assert _request(server, "POST", "/api/v1/session", value={"accessCode": "student-code"})[0] == 201
+            finally:
+                _stop(server, thread)
+
+    def test_a_whole_class_connects_at_once(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            server = build_server(Path(temporary), port=0, token="operator-secret")
+            waiting: list[socket.socket] = []
+            try:
+                # 还没轮到接的连接都排着，一个也不丢。
+                for _ in range(80):
+                    waiting.append(socket.create_connection(server.server_address, timeout=1))
+            finally:
+                for connection in waiting:
+                    connection.close()
+                server.server_close()
+
+    def test_a_refused_upload_still_hears_the_answer(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            server, thread = _start(Path(temporary))
+            try:
+                path, big = "/api/v1/replica/logs/x/records", {"text": "x" * 3_000_000}
+                assert _request(server, "POST", path, value=big)[0] == 401
+                assert _request(server, "POST", "/api/v1/session", value={"accessCode": "x" * 5_000_000})[0] == 413
             finally:
                 _stop(server, thread)
 

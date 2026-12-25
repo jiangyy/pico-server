@@ -21,6 +21,8 @@ T = TypeVar("T")
 
 NO_STORE_HEADERS: tuple[tuple[str, str], ...] = (("Cache-Control", "no-store"),)
 MAX_BODY_BYTES = 4 * 1024 * 1024
+#: 没人要的请求体最多替对端收这么多；比任何一个接口收的都大。
+MAX_DISCARDED_BYTES = 16 * 1024 * 1024
 
 
 class ReplicaIdentity(Protocol):
@@ -68,6 +70,7 @@ class HttpExchange:
         self.method: str = handler.command
         self.path: str = split.path
         self.query: dict[str, list[str]] = parse_qs(split.query)
+        self._body_taken = False
 
     # --- 请求 ---
 
@@ -99,10 +102,24 @@ class HttpExchange:
             raise InvalidReplicaData("content-length is invalid")
         if length > limit:
             raise HttpError(413, too_large, "request body is too large")
+        self._body_taken = True
         data = self._handler.rfile.read(length)
         if len(data) != length:
             raise InvalidReplicaData("request body ended early")
         return data
+
+    def discard_body(self) -> None:
+        """没读请求体就回答了（没登录、太大）：收完再关连接，否则对端还在发就被重置，看不到这个回答。"""
+        length = self.headers.get("Content-Length", "")
+        if self._body_taken or not (length.isascii() and length.isdigit()):
+            return
+        self._body_taken = True
+        remaining = min(int(length), MAX_DISCARDED_BYTES)
+        try:
+            while remaining > 0 and (chunk := self._handler.rfile.read(min(remaining, 65536))):
+                remaining -= len(chunk)
+        except OSError:
+            pass
 
     def read_json(self) -> object:
         if self.headers.get_content_type() != "application/json":

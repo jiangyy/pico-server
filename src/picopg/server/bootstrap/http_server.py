@@ -33,6 +33,8 @@ LogBinding = tuple[str, LogAccess]
 
 class ReplicaHttpServer(ThreadingHTTPServer):
     daemon_threads = True
+    # 默认只排 5 个还没接的连接：每个请求都是一条新连接，全班同时翻页就会被丢下，要等几秒重试。
+    request_queue_size = 128
 
     @staticmethod
     def _compile_bindings(bindings: Iterable[LogBinding] | None) -> Mapping[str, LogAccess]:
@@ -121,6 +123,7 @@ class ReplicaRequestHandler(BaseHTTPRequestHandler):
 
     def _dispatch(self) -> None:
         """HTTP 的错误契约在这里，各路由表不再各写一份：坏输入（ValueError，含 InvalidReplicaData）是 400；其余意外记下来回 500。"""
+        exchange: HttpExchange | None = None
         try:
             exchange = HttpExchange(self)
             if not any(router.dispatch(exchange) for router in self.server.routers):
@@ -130,6 +133,9 @@ class ReplicaRequestHandler(BaseHTTPRequestHandler):
         except Exception:
             logger.exception("request failed")
             self.error(500, "server.failure", "server failure")
+        finally:
+            if exchange is not None:
+                exchange.discard_body()
 
     def authenticated_replica(self) -> AuthenticatedReplica | None:
         if self.server.authenticator is None:
