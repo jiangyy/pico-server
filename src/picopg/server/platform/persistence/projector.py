@@ -33,6 +33,3 @@ class LogCursorProjector:
 
     def advance(self, log_id: str, position: Position) -> None:
         self._cursors[log_id] = position
-
-    def cursor(self, log_id: str) -> Position | None:
-        return self._cursors.get(log_id)

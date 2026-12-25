@@ -132,13 +132,6 @@ def load_principals(path: Path | None) -> tuple[list[PrincipalSession], list[Pri
     return sessions, accounts
 
 
-def load_principal_sessions(path: Path | None) -> list[PrincipalSession]:
-    sessions, accounts = load_principals(path)
-    if accounts:
-        raise ValueError("principal config contains bootstrap accounts")
-    return sessions
-
-
 def load_submission_tag_writer(path: Path | None) -> SubmissionTagWriter | None:
     if path is None:
         return None
@@ -221,7 +214,7 @@ def load_ai_services(budget: AiBudget, package_root: Path) -> AiServices:
     model = load_ai_model(budget)
     if model is None:
         return AiServices()
-    skills = _course_skills(package_root)
+    skills = CourseSkillRepository(FilePackageStore(package_root))
     return AiServices(
         course_agent=CourseAgentService(model, skills),
         course_hint=CourseHintService(model, skills),
@@ -229,8 +222,3 @@ def load_ai_services(budget: AiBudget, package_root: Path) -> AiServices:
         course_follow=CourseFollowService(model, skills),
         course_debrief=CourseDebriefService(model, skills),
     )
-
-
-def _course_skills(package_root: Path | None) -> CourseSkillRepository:
-    packages = None if package_root is None else FilePackageStore(package_root)
-    return CourseSkillRepository(packages)

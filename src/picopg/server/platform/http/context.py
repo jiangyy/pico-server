@@ -32,9 +32,6 @@ class ReplicaIdentity(Protocol):
     @property
     def replica_id(self) -> str: ...
 
-    @property
-    def capabilities(self) -> frozenset[str]: ...
-
 
 class RawHttpHandler(Protocol):
     """What an exchange needs from the request handler; routes never see it."""

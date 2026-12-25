@@ -25,7 +25,6 @@ from picopg.server.platform.persistence.writer import LogWriter
 class _FakeIdentity:
     principal_id: str
     replica_id: str = "web"
-    capabilities: frozenset[str] = frozenset()
 
 
 class _FakeExchange:
