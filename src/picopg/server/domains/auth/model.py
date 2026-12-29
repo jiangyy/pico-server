@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Mapping, Protocol
 
+from picopg.server.domains.auth.lessons import LessonLogRule
 from picopg.server.platform.ids import encode_component
 from picopg.server.platform.validation import require_text, same_secret
 
@@ -199,6 +200,7 @@ class PrincipalLogAuthorization:
             raise ValueError(
                 f"principal capabilities have no Log rules: {', '.join(sorted(missing))}"
             )
+        self._rules = (*self._rules, LessonLogRule())
         self._grants: dict[AuthenticatedReplica, Mapping[str, str]] = {}
         self._capabilities: dict[AuthenticatedReplica, frozenset[str]] = {}
         for session in sessions:
@@ -266,12 +268,13 @@ class PrincipalLogAuthorization:
 
 
 def permits_log(access: str | None, action: str, method: str) -> bool:
+    """read 只读；append 只写，读得到头；own 是本人的，读写都行。"""
     if access is None:
         return False
     if method == "POST":
-        return action == "records" and access == "append"
+        return action == "records" and access in ("append", "own")
     if method in ("GET", "HEAD") and action in ("head", "has", "records"):
-        return access == "read" or action in ("head", "has")
+        return access in ("read", "own") or action in ("head", "has")
     return False
 
 
