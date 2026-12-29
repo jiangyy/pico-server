@@ -10,7 +10,7 @@ from picopg.server.domains.classroom.roster import TeachingDirectory
 from picopg.server.domains.content.releases import PlaygroundRelease
 from picopg.server.domains.live.broker import Broker
 from picopg.server.domains.live.evidence import Collections
-from picopg.server.domains.live.package import read_package
+from picopg.server.domains.live.package import public_design, read_package, read_public_package
 from picopg.server.domains.live.published import LessonConflict, PublishedLesson, PublishedLessons
 from picopg.server.domains.live.runs import LessonError, LessonRef, LessonRun, LessonRuns
 from picopg.server.domains.live.stage import LessonViews
@@ -117,16 +117,10 @@ class LiveService:
                 raise LessonConflict("published lesson changed")
             private_version = private.version_id
             self._designs.put(private.lesson_id, private_version, private.payload)
-            slides = [
-                {k: v for k, v in slide.items() if k != "notes"} for slide in design["slides"]
-            ]
-            body = {"design": {**design, "slides": slides}, "aids": body["aids"]}
+            body = {"design": public_design(design), "aids": body["aids"]}
         elif set(body) - {"aids"} != {"classId", "design"}:
             raise LessonError("body must contain classId and design, and may carry aids")
-        package = read_package(body)
-        # 全班都读得到这一份：老师只给自己看的不能在里面。
-        if package.notes:
-            raise LessonError("design must not carry speaker notes")
+        package = read_public_package(body)
         self._designs.put(package.lesson_id, package.version_id, package.payload)
         lesson = LessonRef(package.lesson_id, package.title, package.version_id)
         return self._opened(

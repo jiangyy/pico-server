@@ -17,6 +17,13 @@ from urllib.parse import quote
 from picopg.server.bootstrap.app import PicoPGHttpServer
 from picopg.server.api import live as live_api
 from picopg.server.domains.auth.model import PrincipalSession
+from picopg.server.domains.live.package import (
+    PUBLIC_SLIDE_FIELDS,
+    public_design,
+    read_package,
+    read_public_package,
+)
+from picopg.server.domains.live.runs import LessonError
 from picopg.server.domains.live.service import LiveService
 from picopg.server.domains.content.releases import PlaygroundRelease
 from picopg.replica.file_store import FileReplicaLogStore
@@ -190,6 +197,17 @@ DESIGN = {"schemaVersion": 3, "id": "hanoi-eight", "title": "汉诺塔", "slides
 
 AID = {"type": "aid.0123456789abcdef01234567", "title": "面积", "description": "拖动边长", "model": {"fields": [], "source": "({})"}, "view": {"source": "({})"}}
 
+#: 每个公开页字段都用上的一页。教具自己的设定也可以叫 notes、writing：那是公开的教具内容，不是页上的私有字段。
+FULL = {"schemaVersion": 3, "id": "hanoi-eight", "title": "汉诺塔", "slides": [{
+    "id": "tool", "title": "塔",
+    "defaultPanels": ["code"], "capsuleActions": [{"unitId": "code", "id": "run"}, {"id": "next"}],
+    "bindings": [{"source": "code", "event": "ran", "target": "tower", "action": "move", "args": {"from": {"from": "peg"}, "notes": {"value": 1}}}],
+    "objects": [{"id": "code", "type": "pico.code", "version": 1, "name": "程序", "frame": {"x": 0, "y": 2.5, "w": 50, "h": 90},
+                 "config": {"code": {"value": "print('<塔>')\n", "inClass": True}, "notes": {"value": "圈出这一行", "inClass": False}, "writing": {"value": True, "inClass": False}},
+                 "appearance": {"size": "large"}}],
+    "beats": [{"id": "second", "changes": {"code": {"shown": False, "values": {"code": "n = 3\n", "notes": "换成三层"}}}}],
+}]}
+
 
 class SharedLessonTest(unittest.TestCase):
     """全班看同一份 Lesson：同一版、只有老师能写、晚来和重连的拿到此刻的样子。"""
@@ -262,6 +280,67 @@ class SharedLessonTest(unittest.TestCase):
         self.assertEqual(self.call("/api/v1/teacher/lessons", "t2", "POST", {"classId": "c1", "design": DESIGN})[0], 404)
         self.assertEqual(self.call("/api/v1/teacher/lessons", "s1", "POST", {"classId": "c1", "design": DESIGN})[0], 404)
         self.assertEqual(self.call("/api/v1/live", "s1")[1], {"lessons": []})
+
+    def test_the_class_gets_only_the_public_slide_fields_and_the_teacher_gets_everything(self) -> None:
+        root = "/api/v1/teacher/lessons"
+        self.server.services.class_rosters.replace("c1", ["t1", "t2"], ["s1", "s2"])
+        secret = {
+            "notes": "SECRET-讲稿",
+            "writing": [{"object": "code", "beat": None, "code": "SECRET-答案"}],
+            "teacherHint": {"later": "SECRET-以后才有的字段"},
+        }
+        plain = {"id": "last", "title": "收尾", "objects": [], "beats": []}
+        public = {**FULL, "slides": [*FULL["slides"], plain]}
+        private = {**public, "slides": [{**FULL["slides"][0], **secret}, {**plain, "writing": []}]}
+        package = {"design": private, "aids": [AID]}
+        status, body = self.call(f"{root}/published", "t1", "POST", {**package, "replaces": None})
+        self.assertEqual(status, 201, body)
+        for published in (True, False):
+            status, body = self.call(root, "t1", "POST", {
+                "classId": "c1", "privateDesign": private, "aids": [AID], "published": published,
+            })
+            self.assertEqual(status, 201, body)
+            run = body["lesson"]["runId"]
+            shared = (200, {"design": public, "aids": [AID]})
+            self.assertEqual(self.call(f"{root}/{run}/design", "t1"), (200, package))
+            self.assertEqual(self.call(f"{root}/{run}/design", "t2"), shared, "a colleague reads the class's copy")
+            for token in ("s1", "s2", "t1"):
+                self.assertEqual(self.call(f"/api/v1/live/{run}/design", token), shared)
+            self.assertEqual(self.call(f"{root}/{run}/end", "t1", "POST", {})[0], 200)
+            self.assertEqual(self.call(f"{root}/{run}/work/design", "t1"), shared)
+        self.assertEqual(self.call(f"{root}/published/hanoi-eight", "t1"), (200, package))
+
+    def test_a_public_design_with_any_other_slide_field_is_refused(self) -> None:
+        live = self.server.services.live
+        for field in ("notes", "writing", "teacherHint"):
+            for value in ("x", [], None):
+                # 不在第一页也查得到。
+                design = {**DESIGN, "slides": [*DESIGN["slides"], {**DESIGN["slides"][0], "id": "b", field: value}]}
+                body = {"classId": "c1", "design": design}
+                with self.subTest(field=field, value=value):
+                    status, answer = self.call("/api/v1/teacher/lessons", "t1", "POST", body)
+                    self.assertEqual((status, answer["error"]["code"]), (400, "lesson.invalid"))
+                    self.assertIn(field, answer["error"]["message"])
+                    with self.assertRaisesRegex(LessonError, field):
+                        live.start("t1", body)
+        self.assertEqual(live.of_teacher("t1"), (), "nothing was opened")
+
+    def test_every_public_slide_field_keeps_the_version_it_always_had(self) -> None:
+        self.assertEqual(set(FULL["slides"][0]), PUBLIC_SLIDE_FIELDS)
+        self.assertEqual(public_design(FULL), FULL)
+        noted = {**FULL, "slides": [{"notes": "讲稿", **FULL["slides"][0]}]}
+        # 这两个版本号是改成白名单之前算出来的：变了，以前存下的课就对不上了。
+        for aids, version in (
+            ([], "sha256:c77e86903d32c1e4dc109cd97783d042af31a4ba32bea757a51f4e8b273dd947"),
+            ([AID], "sha256:78253ad75f27b0434f7a8df3fc425305234a048446d18d09659b4ec3e02576e6"),
+        ):
+            package = {"design": FULL, "aids": aids}
+            self.assertEqual(read_package(package).version_id, version)
+            self.assertEqual(read_public_package(package).version_id, version)
+            run = self.server.services.live.start("t1", {
+                "classId": "c1", "privateDesign": noted, "aids": aids, "published": False,
+            })
+            self.assertEqual(run.lesson.version_id, version)
 
     def test_a_lesson_carries_its_generated_aids_to_every_device(self) -> None:
         status, body = self.call("/api/v1/teacher/lessons", "t1", "POST", {"classId": "c1", "design": DESIGN, "aids": [AID]})

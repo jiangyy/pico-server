@@ -17,6 +17,12 @@ from picopg.server.platform.persistence.packages import PackageError, validate_p
 _AID_TYPE = re.compile(r"aid\.[a-z0-9-]{1,64}")
 _AID_KEYS = {"type", "title", "description", "model", "view"}
 MAX_AIDS = 64
+#: 全班都读得到的页字段；没列在这里的都当作只给老师的。讲台的页多了公开字段，要先加到这里。
+PUBLIC_SLIDE_FIELDS = frozenset(
+    {"id", "title", "defaultPanels", "capsuleActions", "bindings", "objects", "beats"}
+)
+#: 讲台里只给老师自己看的页字段：讲稿和引导代码。
+PRIVATE_SLIDE_FIELDS = frozenset({"notes", "writing"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,8 +31,6 @@ class LessonPackage:
     title: str
     version_id: str
     payload: bytes
-    #: 有没有只给老师自己看的讲稿。
-    notes: bool
 
 
 def read_package(value: Mapping[str, object]) -> LessonPackage:
@@ -51,4 +55,24 @@ def read_package(value: Mapping[str, object]) -> LessonPackage:
     # 没有生成教具的课照旧只存设计本身：以前存下的每一版都还是同一个版本号。
     stored = {"design": design, "aids": aids} if aids else design
     payload = json.dumps(stored, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")).encode()
-    return LessonPackage(lesson_id, title, version_id(payload), payload, any("notes" in slide for slide in design["slides"]))
+    return LessonPackage(lesson_id, title, version_id(payload), payload)
+
+
+def public_design(design: Mapping[str, object]) -> dict[str, object]:
+    """老师的一份里能给全班的部分；design 已经由 read_package 认过。"""
+    slides = [
+        {key: value for key, value in slide.items() if key in PUBLIC_SLIDE_FIELDS}
+        for slide in design["slides"]
+    ]
+    return {**design, "slides": slides}
+
+
+def read_public_package(value: Mapping[str, object]) -> LessonPackage:
+    """给全班的一份：页上带着别的字段就不收，不替送来的人悄悄去掉。"""
+    package = read_package(value)
+    extra = {key for slide in value["design"]["slides"] for key in slide} - PUBLIC_SLIDE_FIELDS
+    if private := extra & PRIVATE_SLIDE_FIELDS:
+        raise LessonError(f"design must not carry teacher-only slide fields: {sorted(private)}")
+    if extra:
+        raise LessonError(f"design has unknown slide fields: {sorted(extra)}")
+    return package

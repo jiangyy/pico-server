@@ -1,7 +1,7 @@
 """Lessons a teacher has published: the version each one is at now, kept in a Log no client replicates.
 
-The package holds the teacher's own copy, speaker notes included, so only that teacher reads it here.
-A class never reads it: starting a lesson stores the class's own version, without the notes.
+The package holds the teacher's own copy, teacher-only fields included, so only that teacher reads it here.
+A class never reads it: starting a lesson stores the class's own version, with only the public fields.
 """
 
 from __future__ import annotations
