@@ -210,6 +210,17 @@ def _lesson_router(live: LiveService) -> Router:
         live.withdraw(teacher, params["lesson_id"], version)
         req.send_json(200, {"lessonId": params["lesson_id"]})
 
+    def get_examples(req: HttpExchange, params: Params) -> None:
+        run = live.archived(_teacher(req), params["run_id"])
+        req.send_no_store_json(200, live.examples(run, draft=req.query_first("draft") == "1"))
+
+    def save_examples(req: HttpExchange, params: Params) -> None:
+        live.save_examples(_teacher(req), params["run_id"], req.read_json())
+        req.send_no_store_json(200, {})
+
+    def release(req: HttpExchange, params: Params) -> None:
+        req.send_no_store_json(200, live.release(_teacher(req), params["run_id"], req.read_json()))
+
     router.get("/api/v1/teacher/lessons", list_running)
     router.post("/api/v1/teacher/lessons", start)
     router.get("/api/v1/teacher/lessons/taught", list_taught)
@@ -219,6 +230,9 @@ def _lesson_router(live: LiveService) -> Router:
     router.delete("/api/v1/teacher/lessons/published/{lesson_id}", withdraw)
     router.get("/api/v1/teacher/lessons/{run_id}/design", get_design)
     router.post("/api/v1/teacher/lessons/{run_id}/end", end)
+    router.get("/api/v1/teacher/lessons/{run_id}/examples", get_examples)
+    router.post("/api/v1/teacher/lessons/{run_id}/examples", save_examples)
+    router.post("/api/v1/teacher/lessons/{run_id}/release", release)
     return router
 
 

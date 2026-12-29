@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 from picopg.server.domains.classroom.roster import TeachingDirectory
 from picopg.server.domains.content.releases import PlaygroundRelease
 from picopg.server.domains.live.broker import Broker
+from picopg.server.domains.live.demos import Demonstrations, Outline
 from picopg.server.domains.live.evidence import Collections
 from picopg.server.domains.live.package import public_design, read_package, read_public_package
 from picopg.server.domains.live.published import LessonConflict, PublishedLesson, PublishedLessons
@@ -50,6 +52,7 @@ class LiveService:
         self._designs = designs
         self._published = published
         self.views = LessonViews()
+        self._demos = Demonstrations(work.parent / "lesson-demos") if work else None
         self.work = Collections(work) if work else None
 
     def collections(self) -> Collections:
@@ -211,6 +214,75 @@ class LiveService:
         classes = self._taught(teacher)
         ordered = sorted(self.runs.all(), key=lambda item: item.started_at, reverse=True)
         return tuple(run for run in ordered if run.lesson and run.class_id in classes)
+
+    def _examples(self) -> Demonstrations:
+        if self._demos is None:
+            raise LessonNotFound("no classroom examples here")
+        return self._demos
+
+    def _outline(self, run: LessonRun) -> Outline:
+        return Outline(json.loads(self.design(run)))
+
+    def save_examples(self, teacher: str, run_id: str, body: object) -> None:
+        """讲台上变了的几帧并进草稿；下课以后、换了别的窗口讲以后都不再收。"""
+        if not isinstance(body, Mapping) or set(body) != {"presenter", "frames"}:
+            raise LessonError("body must contain presenter and frames")
+        presenter = require_non_blank_text(body["presenter"], "presenter", error_type=LessonError)
+        with self._lifecycle:
+            run = self.presenting(teacher, run_id)
+            self.views.check_presenter(run_id, presenter)
+            frames = self._outline(run).frames(body["frames"])
+            snapshot = self._examples().merge(run_id, run.draft, frames)
+            if snapshot != run.draft:
+                self.runs.keep_draft(run, snapshot)
+
+    def examples(self, run: LessonRun, draft: bool = False) -> dict[str, object]:
+        """老师核对过的那一份；还没核对过，或者点名要草稿时，是课上留下的。"""
+        snapshot = run.draft if draft or run.checked is None else run.checked
+        return {
+            "lesson": run.value(),
+            "package": json.loads(self.design(run)),
+            "frames": self._examples().read(run.run_id, snapshot),
+            "scopes": list(run.scopes),
+            "revision": run.revision,
+            "published": run.released_at is not None,
+        }
+
+    def release(self, teacher: str, run_id: str, body: object) -> dict[str, object]:
+        """发布、再次发布或撤下。frames 只带核对时改过的几帧，接在 replaces 那一版读到的示范上。"""
+        with self._lifecycle:
+            run = self.archived(teacher, run_id)
+            withdraw = isinstance(body, Mapping) and set(body) == {"replaces", "withdraw"}
+            if not withdraw and (
+                not isinstance(body, Mapping) or set(body) != {"replaces", "frames", "scopes"}
+            ):
+                raise LessonError("body must contain replaces, with frames and scopes or withdraw")
+            if withdraw and body["withdraw"] is not True:
+                raise LessonError("withdraw must be true")
+            if run.ended_at is None:
+                raise LessonInClass("end the lesson before releasing it")
+            if body["replaces"] != run.revision:
+                raise LessonConflict("the released lesson changed")
+            if withdraw:
+                if run.released_at is None:
+                    raise LessonConflict("the lesson is not released")
+                return self.examples(self.runs.unrelease(run, teacher))
+            outline = self._outline(run)
+            frames, scopes = outline.frames(body["frames"]), outline.scopes(body["scopes"])
+            snapshot = self._examples().merge(run_id, run.checked or run.draft, frames)
+            return self.examples(self.runs.release(run, teacher, snapshot, scopes))
+
+    def released(self, student: str) -> tuple[LessonRun, ...]:
+        """我的班上发布到课后的每一节，新上的在前。"""
+        classes = self._attended(student)
+        ordered = sorted(self.runs.all(), key=lambda item: item.started_at, reverse=True)
+        return tuple(run for run in ordered if run.released_at and run.class_id in classes)
+
+    def released_examples(self, student: str, run_id: str) -> dict[str, object]:
+        run = self.runs.get(run_id)
+        if run is None or run.released_at is None or run.class_id not in self._attended(student):
+            raise LessonNotFound("lesson not found")
+        return self.examples(run)
 
     def history(self, teacher: str) -> list[dict]:
         if not self.work:

@@ -14,6 +14,9 @@ from picopg.server.platform.validation import require_non_blank_text, utc_now
 
 STARTED = "lesson.started"
 ENDED = "lesson.ended"
+DRAFTED = "lesson.draft"
+RELEASED = "lesson.released"
+UNRELEASED = "lesson.unreleased"
 _PREFIX = "class/"
 _SUFFIX = "/lessons"
 
@@ -48,6 +51,15 @@ class LessonRun:
     ended_at: str | None = None
     lesson: LessonRef | None = None
     private_version: str | None = None
+    #: 课上自动留下的示范快照。
+    draft: str | None = None
+    #: 老师最近一次核对后发布的示范快照和开放范围；撤下以后还留着，再发布时接着它改。
+    checked: str | None = None
+    scopes: tuple[str, ...] = ()
+    #: 班上此刻读得到时才有。
+    released_at: str | None = None
+    #: 最近一次发布或撤下的那条记录。
+    revision: str | None = None
 
     def value(self) -> dict[str, object]:
         return {
@@ -59,6 +71,7 @@ class LessonRun:
             **({} if self.lesson is None else {"lesson": self.lesson.value()}),
             "startedAt": self.started_at,
             "endedAt": self.ended_at,
+            **({} if self.released_at is None else {"releasedAt": self.released_at}),
         }
 
 
@@ -124,6 +137,28 @@ class LessonRuns:
             )
             self._catch_up_class(run.class_id)
             return ended
+
+    def keep_draft(self, run: LessonRun, snapshot: str) -> LessonRun:
+        return self._follow(run, {"type": DRAFTED, "snapshot": snapshot})
+
+    def release(
+        self, run: LessonRun, teacher: str, snapshot: str, scopes: tuple[str, ...]
+    ) -> LessonRun:
+        return self._follow(run, {
+            "type": RELEASED, "teacher": teacher, "snapshot": snapshot, "scopes": scopes,
+            "replaces": run.revision, "releasedAt": self._clock(),
+        })
+
+    def unrelease(self, run: LessonRun, teacher: str) -> LessonRun:
+        return self._follow(run, {
+            "type": UNRELEASED, "teacher": teacher, "replaces": run.revision, "at": self._clock(),
+        })
+
+    def _follow(self, run: LessonRun, data: Mapping[str, object]) -> LessonRun:
+        with self._lock:
+            self._write(run.class_id, {**data, "runId": run.run_id})
+            self._catch_up_class(run.class_id)
+            return self._by_id[run.run_id]
 
     def get(self, run_id: str) -> LessonRun | None:
         with self._lock:
@@ -210,11 +245,31 @@ class LessonRuns:
                     ),
                 )
                 runs[run_id] = self._by_id[run_id] = ended
+            elif data.get("type") == DRAFTED and run_id in runs:
+                runs[run_id] = self._by_id[run_id] = replace(
+                    runs[run_id], draft=_text(data, "snapshot")
+                )
+            elif data.get("type") == RELEASED and run_id in runs:
+                runs[run_id] = self._by_id[run_id] = replace(
+                    runs[run_id],
+                    checked=_text(data, "snapshot"),
+                    scopes=tuple(data["scopes"]),
+                    released_at=_text(data, "releasedAt"),
+                    revision=record.id,
+                )
+            elif data.get("type") == UNRELEASED and run_id in runs:
+                runs[run_id] = self._by_id[run_id] = replace(
+                    runs[run_id], released_at=None, revision=record.id
+                )
 
         self._projector.catch_up_log(self._store, log_id, apply_record)
 
     def _write(self, class_id: str, data: Mapping[str, object]) -> None:
         self._log.add(f"{_PREFIX}{class_id}{_SUFFIX}", data)
+
+
+def _text(data: Mapping[str, object], key: str) -> str:
+    return require_non_blank_text(data.get(key), key, error_type=LessonError)
 
 
 def _lesson(value: object) -> LessonRef:

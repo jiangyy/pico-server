@@ -142,6 +142,12 @@ class _Stage:
         self.presenter, self.seq = secrets.token_hex(12), 0
         return self.presenter
 
+    def check(self, presenter: str) -> None:
+        if self.presenter is None:
+            raise Unclaimed("nobody is presenting this lesson")
+        if not secrets.compare_digest(self.presenter.encode(), presenter.encode()):
+            raise NotPresenting("another page is presenting this lesson")
+
     def mark(self, version: int) -> str:
         return f"{self.epoch}.{version}"
 
@@ -162,10 +168,7 @@ class _Stage:
         encoded: Mapping[str, str],
     ) -> dict[str, str]:
         """校验讲台凭证与序号，写入真正变化的分片并返回变更集（无变化返回空字典）。"""
-        if self.presenter is None:
-            raise Unclaimed("nobody is presenting this lesson")
-        if not secrets.compare_digest(self.presenter.encode(), presenter.encode()):
-            raise NotPresenting("another page is presenting this lesson")
+        self.check(presenter)
         if seq <= self.seq:
             return {}
         changed = {key: text for key, text in encoded.items() if self.parts.get(key, (0, "null"))[1] != text}
@@ -276,6 +279,10 @@ class LessonViews:
         """换这个页面来讲：之前那个页面再写就是 NotPresenting。"""
         with self._lock:
             return self._lessons.setdefault(run_id, _LessonState()).stage.claim()
+
+    def check_presenter(self, run_id: str, presenter: str) -> None:
+        with self._lock:
+            self._lessons.get(run_id, _LessonState()).stage.check(presenter)
 
     def write(self, run_id: str, presenter: str, seq: int, parts: Mapping[str, object]) -> bool:
         """seq 不比上次大的是迟到或重复的一份，不再写；返回有没有变。"""

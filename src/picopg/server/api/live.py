@@ -149,7 +149,18 @@ def build_live_router(service: LiveService) -> Router:
         finally:
             service.broker.close(box)
 
+    def list_released(req: HttpExchange, _params: Params) -> None:
+        student = require_authenticated(req).principal_id
+        lessons = [run.value() for run in service.released(student)]
+        req.send_no_store_json(200, {"lessons": lessons})
+
+    def get_released(req: HttpExchange, params: Params) -> None:
+        student = require_authenticated(req).principal_id
+        req.send_no_store_json(200, service.released_examples(student, params["run_id"]))
+
     router.get("/api/v1/live", list_attended)
+    router.get("/api/v1/live/released", list_released)
+    router.get("/api/v1/live/{run_id}/released", get_released)
     router.post("/api/v1/live/{run_id}/present", claim_podium)
     router.post("/api/v1/live/{run_id}/view", write_view)
     router.get("/api/v1/live/{run_id}/design", get_design)
