@@ -35,6 +35,9 @@ class Tags:
     def __init__(self) -> None:
         self.sources: dict[str, str] = {}
 
+    def accepts(self, _playground_id: str) -> bool:
+        return True
+
     def create(self, *, idempotency_key: str, submission_id: str,
                playground_id: str, revision: Position, source: str) -> str:
         self.sources[submission_id] = source

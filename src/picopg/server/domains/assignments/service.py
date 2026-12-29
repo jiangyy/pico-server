@@ -164,6 +164,11 @@ class AssignmentService:
         with self._lock:
             return self._current_unlocked().get(assignment_id)
 
+    def current(self) -> Mapping[str, AssignmentRevision]:
+        """每份作业此刻的 Revision；要对着一串提交查时读这一份，不逐条去问 latest。"""
+        with self._lock:
+            return dict(self._current_unlocked())
+
     def without_ai(self, student: str, playground_id: str | None) -> AssignmentRevision | None:
         """此刻在收、关了 AI 的那份作业：给了课程只看这门课的，没给（跨课程的问答）看这个学生所有在收的作业。"""
         now = self._clock()

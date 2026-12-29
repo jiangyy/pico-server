@@ -6,6 +6,7 @@ import json
 import shutil
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -66,10 +67,14 @@ def _directory(students=("s1", "s2")) -> TeachingDirectory:
     return TeachingDirectory((ClassRoster("c1", frozenset({"t1"}), frozenset(students)),))
 
 
+def _head(store, log_id: str):
+    return getattr(store, "store", store).head(log_id)
+
+
 def _submit(store, student: str, assignment_id: str | None, submitted_at: datetime, source: str = "print(1)\n"):
     """在学生的设备上存一版代码并请求提交；返回请求日志。"""
     revisions = revision_log_id(student, "hanoi", "device")
-    parent = store.head(revisions)
+    parent = _head(store, revisions)
     revision = _record(revisions, parent, (), {
         "type": "draft.revised", "draftId": "hanoi", "replicaId": "device", "source": source,
         "base": None if parent is None else parent.to_value(),
@@ -80,7 +85,7 @@ def _submit(store, student: str, assignment_id: str | None, submitted_at: dateti
 
 def _request(store, student, revision, assignment_id, submitted_at):
     requests = f"principal/{student}/submission/device/requests"
-    head = store.head(requests)
+    head = _head(store, requests)
     data = {
         "type": "submission.requested", "submissionId": f"{student}-{_iso(submitted_at)}-{head}",
         "playgroundId": "hanoi", "revision": revision.to_value(), "submittedAt": _iso(submitted_at),
@@ -379,6 +384,48 @@ class AssignmentTest(unittest.TestCase):
         late = self._hand_in("s2", published.assignment_id, DUE + timedelta(days=2), "x=2\n")
         self.assertEqual((late.status, late.late), ("completed", True))
 
+    def _overview(self, revision, reviewed=()):
+        listed = SubmissionReader(self.store).list()
+        overview = assignment_overview(revision, listed, lambda item: item.request.record_id in reviewed)
+        return {item["principalId"]: item for item in overview["students"]}
+
+    def test_the_overview_keeps_when_the_first_was_handed_in_and_what_waits_to_be_read_again(self) -> None:
+        published = self._publish(closesAt=_iso(DUE + timedelta(days=1)))
+        first = self._hand_in("s1", published.assignment_id, DUE - timedelta(minutes=5), "print(1)\n")
+        late = self._hand_in("s2", published.assignment_id, DUE + timedelta(hours=1), "print(1)\n")
+        read = {first.request.record_id, late.request.record_id}
+        before = self._overview(published, read)["s1"]
+        self.assertEqual((before["reviewed"], before["recheck"], before["attempts"]), (True, False, 1))
+
+        self._hand_in("s1", published.assignment_id, DUE + timedelta(days=2), "print(2)\n")
+        self._hand_in("s2", published.assignment_id, DUE + timedelta(days=2), "print(2)\n")
+        after = self._overview(published, read)
+        self.assertEqual(after["s1"]["first"], {"submittedAt": "2026-12-01T07:55:00.000Z", "late": False})
+        self.assertEqual((after["s1"]["attempts"], after["s1"]["late"]), (2, True))
+        # 上一版批过，不等于这一版批过。
+        self.assertEqual((after["s1"]["reviewed"], after["s1"]["recheck"]), (False, True))
+        self.assertEqual((after["s2"]["first"]["late"], after["s2"]["recheck"]), (True, True))
+        self.assertEqual(self._overview(published, set())["s1"]["recheck"], False, "nothing was read before")
+
+    def test_first_and_last_follow_when_the_server_received_them_not_the_devices_clock(self) -> None:
+        published = self._publish(closesAt=_iso(DUE + timedelta(days=1)))
+        _submit(self.store, "s1", published.assignment_id, DUE - timedelta(minutes=5), "print(1)\n")
+        self._judge(DUE - timedelta(minutes=5))
+        # 订正的那台设备时钟慢了三天：它仍是后来交的，也不会变成按时的第一次。
+        _submit(self.store, "s1", published.assignment_id, DUE - timedelta(days=3), "print(2)\n")
+        self._judge(DUE + timedelta(hours=3))
+        entry = self._overview(published)["s1"]
+        self.assertEqual((entry["first"], entry["late"]), ({"submittedAt": "2026-12-01T07:55:00.000Z", "late": False}, True))
+
+    def test_a_repeated_request_is_neither_a_correction_nor_a_second_attempt(self) -> None:
+        published = self._publish(closesAt=_iso(DUE))
+        first = self._hand_in("s1", published.assignment_id, DUE - timedelta(hours=1), "print(1)\n")
+        _request(self.store, "s1", first.revision, published.assignment_id, DUE + timedelta(days=1))
+        self._judge(DUE + timedelta(days=1))
+        entry = self._overview(published, {first.request.record_id})["s1"]
+        self.assertEqual((entry["attempts"], entry["reviewed"], entry["recheck"]), (1, True, False))
+        self.assertEqual(entry["requestRecordId"], first.request.record_id)
+
     def test_an_assignment_remembers_the_lesson_it_came_from_only_if_the_class_had_it(self) -> None:
         taught = LessonSource("l-1", "for", "lesson-v7")
         self.service = AssignmentService(
@@ -558,6 +605,124 @@ class AssignmentSourceHttpTest(unittest.TestCase):
         self.assertEqual(courses, {"hanoi": True, "maze": True, "nowhere": False})
         status, refused = school.assign(playgroundId="nowhere")
         self.assertEqual((status, refused["error"]["code"]), (400, "assignment.not_submittable"))
+
+
+class AssignmentCycleHttpTest(unittest.TestCase):
+    """布置、交、批、停收、订正、再批：真服务器、真 worker，权限跟着作业的班。"""
+
+    def setUp(self) -> None:
+        self.school = School(self)
+        status, made = self.school.assign(dueAt=_iso(datetime.now(timezone.utc) + timedelta(hours=1)), closesAt=None)
+        self.assertEqual(status, 201, made)
+        self.assignment = made["assignment"]["assignmentId"]
+
+    def hand_in(self, student: str, source: str, assignment: str | None = "") -> dict:
+        requests = _submit(
+            self.school.server.services.log, student, self.assignment if assignment == "" else assignment,
+            datetime.now(timezone.utc), source,
+        )
+        record = read_all(self.school.server.services.log.store, requests)[-1].id
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            for item in self.school.ask(student, "submissions")[1]["submissions"]:
+                if item["id"] == record and item["status"] != "requested":
+                    return item
+            time.sleep(0.01)
+        raise AssertionError("the worker never answered")
+
+    def close(self) -> None:
+        now = _iso(datetime.now(timezone.utc))
+        self.assertEqual(self.school.ask("t1", f"teacher/assignments/{self.assignment}", {"closesAt": now})[0], 200)
+
+    def review(self, record: str, text: str, who: str = "t1") -> int:
+        path = f"teacher/submissions/{record}/review"
+        quote = {"from": {"line": 1, "column": 1}, "to": {"line": 1, "column": 6}, "quote": "print"}
+        saved = self.school.ask(who, path, {"comments": [{"text": text, "kind": "note", "anchor": quote}]})[0]
+        return saved if saved != 200 else self.school.ask(who, f"{path}/publish", {})[0]
+
+    def row(self, student: str) -> dict:
+        [overview] = self.school.ask("t1", "teacher/assignments")[1]["assignments"]
+        return next(item for item in overview["students"] if item["principalId"] == student)
+
+    def test_a_reviewed_student_corrects_after_closing_and_both_versions_stay_readable(self) -> None:
+        first = self.hand_in("s1", "print(1)\n")
+        self.assertEqual(self.review(first["id"], "再想想"), 201)
+        self.close()
+        self.assertEqual(self.hand_in("s2", "print(1)\n")["code"], "assignment.closed")
+        second = self.hand_in("s1", "print(2)\n")
+        self.assertEqual((second["status"], second["assignmentId"]), ("completed", self.assignment))
+        self.assertEqual(second["comments"], [], "the old remarks belong to the old version")
+
+        self.school.stop()
+        self.school.start()
+        row = self.row("s1")
+        self.assertEqual((row["attempts"], row["first"]["late"], row["reviewed"], row["recheck"]), (2, False, False, True))
+        self.assertEqual(row["requestRecordId"], second["id"])
+        old = self.school.ask("t1", f"teacher/submissions/{first['id']}")[1]
+        new = self.school.ask("t1", f"teacher/submissions/{second['id']}")[1]
+        self.assertEqual([old["source"], new["source"]], ["print(1)\n", "print(2)\n"])
+        self.assertEqual([item["anchor"]["quote"] for item in old["comments"]], ["print"])
+        self.assertEqual(new["comments"], [])
+        current = {item.playground_id: item.version_id for item in self.school.server.services.playgrounds.catalog()}
+        self.assertEqual(
+            (new["assignment"]["assignmentId"], new["assignment"]["versionId"]), (self.assignment, current["hanoi"])
+        )
+
+        self.assertEqual(self.review(second["id"], "这次对了"), 201)
+        row = self.row("s1")
+        self.assertEqual((row["reviewed"], row["recheck"]), (True, False))
+        history = self.school.ask("s1", "submissions")[1]["submissions"]
+        self.assertEqual([[c["text"] for c in item["comments"]] for item in history], [["再想想"], ["这次对了"]])
+
+    def test_the_other_class_of_a_shared_student_neither_reads_nor_writes_it(self) -> None:
+        handed = self.hand_in("shared", "print(1)\n")["id"]
+        paths = (f"teacher/submissions/{handed}", f"teacher/submissions/{handed}/review")
+        for path in paths:
+            self.assertEqual([self.school.ask(who, path)[0] for who in ("t1", "t2")], [200, 404])
+        self.assertEqual(self.school.ask("t2", f"teacher/submissions/{handed}/comments", {"text": "x"})[0], 404)
+        self.assertEqual(self.school.ask("t2", f"teacher/submissions/{handed}/draft", {})[0], 404)
+        self.assertEqual(self.review(handed, "x", "t2"), 404)
+        self.assertEqual(self.school.ask("t2", f"teacher/submissions/{handed}/review/publish", {})[0], 404)
+        self.assertEqual(self.school.ask("t2", "teacher/submissions")[1]["submissions"], [])
+        # 没交给作业的，两个班的老师都是他现在的老师。
+        plain = self.hand_in("shared", "print(2)\n", None)["id"]
+        self.assertEqual([self.school.ask(who, f"teacher/submissions/{plain}")[0] for who in ("t1", "t2")], [200, 200])
+
+    def test_a_student_who_moved_away_keeps_the_assignment_with_its_class(self) -> None:
+        first = self.hand_in("s1", "print(1)\n")["id"]
+        self.school.roster("c1", "t1", "s2")
+        self.school.roster("c2", "t2", "s1", "shared")
+        self.assertEqual([self.school.ask(who, f"teacher/submissions/{first}")[0] for who in ("t1", "t2")], [200, 404])
+        self.assertEqual(self.review(first, "还能批"), 201)
+        self.close()
+        second = self.hand_in("s1", "print(2)\n")
+        self.assertEqual(second["status"], "completed")
+        self.assertEqual(self.school.ask("t1", f"teacher/submissions/{second['id']}")[0], 200)
+        self.assertTrue(self.row("s1")["recheck"])
+
+    def test_naming_an_assignment_that_is_not_his_does_not_send_his_code_to_that_class(self) -> None:
+        self.school.roster("c1", "t1", "s1", "shared")
+        self.school.roster("c2", "t2", "shared", "s2")
+        status, made = self.school.ask(
+            "t1", "teacher/assignments", {"classId": "c1", "playgroundId": "maze", "title": "迷宫"}
+        )
+        self.assertEqual(status, 201, made)
+        refused = self.hand_in("s2", "print('private')\n", made["assignment"]["assignmentId"])
+        self.assertEqual(refused["code"], "assignment.not_assigned")
+        self.assertEqual([self.school.ask(who, f"teacher/submissions/{refused['id']}")[0] for who in ("t1", "t2")], [404, 200])
+
+    def test_a_repeated_request_is_listed_once(self) -> None:
+        first = self.hand_in("s1", "print(1)\n")["id"]
+        store = self.school.server.services.log.store
+        [record] = read_all(store, "principal/s1/submission/device/requests")
+        _request(self.school.server.services.log, "s1", record.requires[0], self.assignment, datetime.now(timezone.utc))
+        results = "principal/s1/submission/device/results"
+        deadline = time.monotonic() + 5
+        while len(read_all(store, results)) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(len(read_all(store, results)), 2)
+        self.assertEqual([item["requestRecordId"] for item in self.school.ask("t1", "teacher/submissions")[1]["submissions"]], [first])
+        self.assertEqual((self.row("s1")["attempts"], self.row("s1")["recheck"]), (1, False))
 
 
 def _call(base: str, path: str, token: str, method: str = "GET", value: object | None = None):

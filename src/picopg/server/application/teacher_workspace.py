@@ -12,7 +12,7 @@ from picopg.server.domains.ai.access import AiAccess
 from picopg.server.domains.ai.agent import CourseAgent
 from picopg.server.domains.ai.context import AiCallContext, bind_ai_context
 from picopg.server.domains.assignments.model import AssignmentRevision
-from picopg.server.domains.assignments.protocol import teacher_value
+from picopg.server.domains.assignments.protocol import parse_time, teacher_value, time_value
 from picopg.server.domains.assignments.service import AssignmentService
 from picopg.server.domains.classroom.roster import ClassRosterRepository
 from picopg.server.domains.content.lessons import LessonIndex
@@ -20,7 +20,14 @@ from picopg.server.domains.content.releases import PlaygroundPublisher
 from picopg.server.domains.learner import LearnerProfiles, for_course
 from picopg.server.domains.review.comments import CommentError, CommentPublisher
 from picopg.server.domains.review.drafts import ReviewDrafts
-from picopg.server.domains.submissions.reader import Submission, SubmissionReader, distinct
+from picopg.server.domains.submissions.reader import (
+    Submission,
+    SubmissionNotFound,
+    SubmissionReader,
+    distinct,
+    received_order,
+)
+from picopg.server.domains.submissions.receipt import counted_at
 from picopg.server.domains.submissions.views import summary_value
 
 logger = logging.getLogger("picopg.server")
@@ -39,8 +46,13 @@ def assignment_overview(
     submissions: Iterable[Submission],
     reviewed: Callable[[Submission], bool],
 ) -> dict[str, object]:
-    """每个被布置的学生：交了没有、最后一次交的是哪份、迟没迟、批了没有。"""
-    mine = [item for item in distinct(submissions) if item.assignment_id == revision.assignment_id]
+    """每个被布置的学生：交了没有、最后一次交的是哪份、迟没迟、批了没有。
+
+    订正不改第一次的时效：迟没迟看 first。recheck：批过以后又交了新的一版，还没看。"""
+    mine = sorted(
+        (item for item in distinct(submissions) if item.assignment_id == revision.assignment_id),
+        key=received_order,
+    )
     students = []
     for student in revision.assignees:
         own = [item for item in mine if item.principal_id == student]
@@ -55,6 +67,8 @@ def assignment_overview(
             entry["requestRecordId"] = last.request.record_id
             entry["late"] = last.late
             entry["reviewed"] = reviewed(last)
+            entry["recheck"] = not reviewed(last) and any(map(reviewed, accepted[:-1]))
+            entry["first"] = _first_value(accepted[0])
             if last.submitted_at is not None:
                 entry["submittedAt"] = last.submitted_at
             if last.received_at is not None:
@@ -63,6 +77,27 @@ def assignment_overview(
             entry["message"] = own[-1].message
         students.append(entry)
     return {**teacher_value(revision), "students": students}
+
+
+def _assignment_of(
+    submission: Submission, assignments: Mapping[str, AssignmentRevision]
+) -> AssignmentRevision | None:
+    """作业编号是学生的设备写的：没有布置给他的不算，免得借它把代码送进别的班。"""
+    revision = assignments.get(submission.assignment_id or "")
+    if revision is None or submission.principal_id not in revision.assignees:
+        return None
+    return revision
+
+
+def _first_value(first: Submission) -> dict[str, object]:
+    value: dict[str, object] = {"late": first.late}
+    at = first.submitted_at
+    if first.received_at is not None:
+        # 判迟交用的那个时刻，不是设备自己说的。
+        at = time_value(counted_at(at, parse_time(first.received_at, "receivedAt")))
+    if at is not None:
+        value["submittedAt"] = at
+    return value
 
 
 def _submission_status(own: list[Submission], last: Submission | None) -> str:
@@ -141,14 +176,13 @@ class TeacherWorkspaceService:
         revisions = self._assignments.of_classes(roster.class_id for roster in classes)
         students = {student for revision in revisions for student in revision.assignees}
         submissions = self._submissions.list_for_principals(students)
+        commented: dict[tuple[str, str], set[Position | None]] = {}
 
         def is_reviewed(submission: Submission) -> bool:
-            return any(
-                comment.submission_request == submission.request
-                for comment in self._comments.comments(
-                    submission.principal_id, submission.playground_id
-                )
-            )
+            draft = submission.principal_id, submission.playground_id
+            if draft not in commented:
+                commented[draft] = {item.submission_request for item in self._comments.comments(*draft)}
+            return submission.request in commented[draft]
 
         ordered = sorted(revisions, key=lambda item: item.opens_at, reverse=True)
         return [assignment_overview(revision, submissions, is_reviewed) for revision in ordered]
@@ -162,12 +196,15 @@ class TeacherWorkspaceService:
         return teacher_value(self._assignments.revise(teacher, assignment_id, body))
 
     def list_submissions(self, teacher: str) -> list[dict[str, object]]:
-        students = self._class_rosters.directory().students_of(teacher)
-        return [summary_value(item) for item in self._submissions.list_for_principals(students)]
+        return [summary_value(item) for item in distinct(self._submissions_of(teacher))]
 
     def submission_detail(self, teacher: str, request_record_id: str) -> dict[str, object]:
         submission = self._submission_of(teacher, request_record_id)
-        return detail_value(self._store, self._comments, submission)
+        value = detail_value(self._store, self._comments, submission)
+        revision = _assignment_of(submission, self._assignments.current())
+        if revision is not None:
+            value["assignment"] = teacher_value(revision)
+        return value
 
     def add_submission_comment(
         self, teacher: str, request_record_id: str, body: object
@@ -250,8 +287,39 @@ class TeacherWorkspaceService:
         return len(positions)
 
     def _submission_of(self, teacher: str, request_record_id: str) -> Submission:
-        students = self._class_rosters.directory().students_of(teacher)
-        return self._submissions.get_for(request_record_id, students)
+        found = next(
+            (
+                item
+                for item in self._submissions_of(teacher)
+                if item.request.record_id == request_record_id
+            ),
+            None,
+        )
+        if found is None:
+            raise SubmissionNotFound("submission not found")
+        return found
+
+    def _submissions_of(self, teacher: str) -> tuple[Submission, ...]:
+        """这位老师能读能批的：交给作业的归布置它的那个班，学生转走了也还在；没交给作业的归学生现在的班。"""
+        directory = self._class_rosters.directory()
+        classes = frozenset(roster.class_id for roster in directory.classes_of(teacher))
+        students = directory.students_of(teacher)
+        assignments = self._assignments.current()
+        assigned = {
+            student
+            for revision in assignments.values()
+            if revision.class_id in classes
+            for student in revision.assignees
+        }
+
+        def mine(submission: Submission) -> bool:
+            revision = _assignment_of(submission, assignments)
+            if revision is None:
+                return submission.principal_id in students
+            return revision.class_id in classes
+
+        listed = self._submissions.list_for_principals(students | assigned)
+        return tuple(item for item in listed if mine(item))
 
     def _safe_profile(self, student: str) -> dict[str, object] | None:
         """某个学生的画像算不出来时只缺他一个。"""

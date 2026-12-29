@@ -87,19 +87,7 @@ class SubmissionReader:
         return tuple(sorted(submissions, key=lambda item: client_instant(item.submitted_at) or ""))
 
     def get(self, request_record_id: str) -> Submission:
-        return self._get(request_record_id, self.list())
-
-    def get_for(
-        self, request_record_id: str, principal_ids: Iterable[str]
-    ) -> Submission:
-        return self._get(request_record_id, self.list_for_principals(principal_ids))
-
-    def _get(
-        self, request_record_id: str, submissions: tuple[Submission, ...]
-    ) -> Submission:
-        matches = [
-            item for item in submissions if item.request.record_id == request_record_id
-        ]
+        matches = [item for item in self.list() if item.request.record_id == request_record_id]
         if not matches:
             raise SubmissionNotFound("submission not found")
         if len(matches) != 1:
@@ -196,17 +184,24 @@ def _optional_text(value: object, name: str) -> str | None:
 
 
 def distinct(submissions: Iterable[Submission]) -> tuple[Submission, ...]:
-    """同一份作业交了同一版代码（连点两次、两台设备各交一次）只算一份：留最早的那次。"""
-    seen: set[tuple[str, str, Position]] = set()
-    kept: list[Submission] = []
-    for item in submissions:
+    """同一份作业交了同一版代码（连点两次、两台设备各交一次）只算一份：留最早收到的那次，顺序不变。"""
+    listed = tuple(submissions)
+    kept: dict[tuple[str, str, Position], Position] = {}
+    for item in sorted(listed, key=received_order):
         if item.status == "completed" and item.assignment_id is not None:
-            key = (item.principal_id, item.assignment_id, item.revision)
-            if key in seen:
-                continue
-            seen.add(key)
-        kept.append(item)
-    return tuple(kept)
+            kept.setdefault((item.principal_id, item.assignment_id, item.revision), item.request)
+    return tuple(
+        item
+        for item in listed
+        if item.status != "completed"
+        or item.assignment_id is None
+        or kept[item.principal_id, item.assignment_id, item.revision] == item.request
+    )
+
+
+def received_order(submission: Submission) -> str:
+    """谁先谁后看服务器收到的时刻，不看设备的时钟；没有回执的旧提交只能看设备。"""
+    return submission.received_at or client_instant(submission.submitted_at) or ""
 
 
 def _result_request(record: ReplicatedRecord) -> Position:
