@@ -18,6 +18,9 @@ from picopg.server.bootstrap.app import PicoPGHttpServer
 from picopg.server.api import live as live_api
 from picopg.server.domains.auth.model import PrincipalSession
 from picopg.server.domains.live.package import (
+    PRIVATE_BEAT_FIELDS,
+    PRIVATE_SLIDE_FIELDS,
+    PUBLIC_BEAT_FIELDS,
     PUBLIC_SLIDE_FIELDS,
     public_design,
     read_package,
@@ -291,7 +294,9 @@ class SharedLessonTest(unittest.TestCase):
         }
         plain = {"id": "last", "title": "收尾", "objects": [], "beats": []}
         public = {**FULL, "slides": [*FULL["slides"], plain]}
-        private = {**public, "slides": [{**FULL["slides"][0], **secret}, {**plain, "writing": []}]}
+        [beat] = FULL["slides"][0]["beats"]
+        titled = {**beat, "title": "SECRET-改好了", "cue": "SECRET-以后才有的阶段字段"}
+        private = {**public, "slides": [{**FULL["slides"][0], **secret, "beats": [titled]}, {**plain, "writing": []}]}
         package = {"design": private, "aids": [AID]}
         status, body = self.call(f"{root}/published", "t1", "POST", {**package, "replaces": None})
         self.assertEqual(status, 201, body)
@@ -323,10 +328,21 @@ class SharedLessonTest(unittest.TestCase):
                     self.assertIn(field, answer["error"]["message"])
                     with self.assertRaisesRegex(LessonError, field):
                         live.start("t1", body)
+        for field, value in (("title", "改好了"), ("title", None), ("cue", "x")):
+            beats = [{"id": "a", "changes": {}}, {"id": "b", "changes": {}, field: value}]
+            body = {"classId": "c1", "design": {**DESIGN, "slides": [{**DESIGN["slides"][0], "beats": beats}]}}
+            with self.subTest(beat=field, value=value), self.assertRaisesRegex(LessonError, f"beat fields.*{field}"):
+                live.start("t1", body)
+        for beats in ({}, "x", None, ["title"]):
+            body = {"classId": "c1", "design": {**DESIGN, "slides": [{**DESIGN["slides"][0], "beats": beats}]}}
+            with self.subTest(beats=beats), self.assertRaisesRegex(LessonError, "beats"):
+                live.start("t1", body)
         self.assertEqual(live.of_teacher("t1"), (), "nothing was opened")
 
     def test_every_public_slide_field_keeps_the_version_it_always_had(self) -> None:
         self.assertEqual(set(FULL["slides"][0]), PUBLIC_SLIDE_FIELDS)
+        self.assertEqual(set(FULL["slides"][0]["beats"][0]), PUBLIC_BEAT_FIELDS)
+        self.assertFalse(PUBLIC_SLIDE_FIELDS & PRIVATE_SLIDE_FIELDS | PUBLIC_BEAT_FIELDS & PRIVATE_BEAT_FIELDS)
         self.assertEqual(public_design(FULL), FULL)
         noted = {**FULL, "slides": [{"notes": "讲稿", **FULL["slides"][0]}]}
         # 这两个版本号是改成白名单之前算出来的：变了，以前存下的课就对不上了。

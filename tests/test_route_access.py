@@ -166,7 +166,10 @@ class School:
 
         live = services.live
         self.design = {
-            "id": "les", "title": PRIVATE, "slides": [{"id": "p1", "notes": UNSHOWN}],
+            "id": "les", "title": PRIVATE, "slides": [{
+                "id": "p1", "notes": UNSHOWN, "writing": [{"object": "x", "beat": "b1", "code": UNSHOWN}],
+                "beats": [{"id": "b1", "title": UNSHOWN, "changes": {}}],
+            }],
         }
         published = live.publish("ana-teacher", {"design": self.design, "aids": [], "replaces": None})
         run = live.start("ana-teacher", {

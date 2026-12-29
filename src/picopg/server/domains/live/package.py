@@ -23,6 +23,9 @@ PUBLIC_SLIDE_FIELDS = frozenset(
 )
 #: 讲台里只给老师自己看的页字段：讲稿和引导代码。
 PRIVATE_SLIDE_FIELDS = frozenset({"notes", "writing"})
+#: 阶段里的同一回事：名字只给老师看。
+PUBLIC_BEAT_FIELDS = frozenset({"id", "changes"})
+PRIVATE_BEAT_FIELDS = frozenset({"title"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +42,8 @@ def read_package(value: Mapping[str, object]) -> LessonPackage:
         raise LessonError("design must have slides")
     if any(not isinstance(slide, Mapping) for slide in design["slides"]):
         raise LessonError("each slide must be an object")
+    if any(not _is_beats(slide.get("beats", [])) for slide in design["slides"]):
+        raise LessonError("beats must be a list of objects")
     try:
         lesson_id = validate_playground_id(design.get("id"))
     except PackageError as error:
@@ -58,21 +63,38 @@ def read_package(value: Mapping[str, object]) -> LessonPackage:
     return LessonPackage(lesson_id, title, version_id(payload), payload)
 
 
+def _is_beats(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(beat, Mapping) for beat in value)
+
+
+def _only(value: Mapping[str, object], fields: frozenset[str]) -> dict[str, object]:
+    return {key: item for key, item in value.items() if key in fields}
+
+
+def _public_slide(slide: Mapping[str, object]) -> dict[str, object]:
+    public = _only(slide, PUBLIC_SLIDE_FIELDS)
+    if "beats" in public:
+        public["beats"] = [_only(beat, PUBLIC_BEAT_FIELDS) for beat in slide["beats"]]
+    return public
+
+
 def public_design(design: Mapping[str, object]) -> dict[str, object]:
     """老师的一份里能给全班的部分；design 已经由 read_package 认过。"""
-    slides = [
-        {key: value for key, value in slide.items() if key in PUBLIC_SLIDE_FIELDS}
-        for slide in design["slides"]
-    ]
-    return {**design, "slides": slides}
+    return {**design, "slides": [_public_slide(slide) for slide in design["slides"]]}
+
+
+def _refuse_extra(kind: str, extra: set[str], private_fields: frozenset[str]) -> None:
+    if private := extra & private_fields:
+        raise LessonError(f"design must not carry teacher-only {kind} fields: {sorted(private)}")
+    if extra:
+        raise LessonError(f"design has unknown {kind} fields: {sorted(extra)}")
 
 
 def read_public_package(value: Mapping[str, object]) -> LessonPackage:
-    """给全班的一份：页上带着别的字段就不收，不替送来的人悄悄去掉。"""
+    """给全班的一份：页或阶段上带着别的字段就不收，不替送来的人悄悄去掉。"""
     package = read_package(value)
-    extra = {key for slide in value["design"]["slides"] for key in slide} - PUBLIC_SLIDE_FIELDS
-    if private := extra & PRIVATE_SLIDE_FIELDS:
-        raise LessonError(f"design must not carry teacher-only slide fields: {sorted(private)}")
-    if extra:
-        raise LessonError(f"design has unknown slide fields: {sorted(extra)}")
+    slides = value["design"]["slides"]
+    beats = [beat for slide in slides for beat in slide.get("beats", [])]
+    _refuse_extra("slide", {key for slide in slides for key in slide} - PUBLIC_SLIDE_FIELDS, PRIVATE_SLIDE_FIELDS)
+    _refuse_extra("beat", {key for beat in beats for key in beat} - PUBLIC_BEAT_FIELDS, PRIVATE_BEAT_FIELDS)
     return package
