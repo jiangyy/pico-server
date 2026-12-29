@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
 from picopg.server.application.teacher_workspace import TeacherWorkspaceService
 from picopg.server.domains.ai import AiAccess, AiServices
+from picopg.server.domains.assignments.model import LessonSource
 from picopg.server.domains.assignments.service import AssignmentService
 from picopg.server.domains.classroom.roster import ClassRosterRepository
 from picopg.server.domains.content.lessons import LessonIndex
@@ -66,14 +67,16 @@ def build_services(
     package_adapter: PackageAdapter | None = None,
     ai: AiServices | None = None,
     ai_access: AiAccess | None = None,
+    submittable: Callable[[str], bool] = lambda _playground_id: False,
 ) -> Services:
     playgrounds = PlaygroundPublisher(log, FilePackageStore(package_root), package_adapter)
     lessons = LessonIndex(playgrounds)
     class_rosters = ClassRosterRepository(log, known_principals)
     # 课堂的在线状态、消息与此刻给全班看的样子只在内存里：实时上课要求 picopg 单进程运行。
     lesson_packages = FilePackageStore(package_root.parent / "lessons")
+    runs = LessonRuns(log)
     live = LiveService(
-        LessonRuns(log),
+        runs,
         Broker(),
         class_rosters.directory,
         playgrounds.catalog,
@@ -81,6 +84,13 @@ def build_services(
         package_root.parent / "lesson-work",
         PublishedLessons(log, lesson_packages),
     )
+
+    def lesson_of(class_id: str, run_id: str) -> LessonSource | None:
+        run = runs.get(run_id)
+        if run is None or run.class_id != class_id or run.lesson is None:
+            return None
+        return LessonSource(run.run_id, run.lesson.lesson_id, run.lesson.version_id)
+
     return Services(
         log=log,
         playgrounds=playgrounds,
@@ -90,7 +100,13 @@ def build_services(
         comments=CommentPublisher(log),
         review_drafts=ReviewDrafts(log),
         class_rosters=class_rosters,
-        assignments=AssignmentService(log, class_rosters.directory, playgrounds.catalog),
+        assignments=AssignmentService(
+            log,
+            class_rosters.directory,
+            playgrounds.catalog,
+            submittable=submittable,
+            lesson=lesson_of,
+        ),
         live=live,
         ai=ai or AiServices(),
         # 学生代码会发给模型：默认谁都不发，由运营者按账号打开。

@@ -17,7 +17,11 @@ from picopg.server.application.teacher_workspace import (
 from picopg.server.domains.ai.budget import AiLimited
 from picopg.server.domains.ai.model import CourseAiError
 from picopg.server.domains.assignments.protocol import AssignmentError
-from picopg.server.domains.assignments.service import AssignmentConflict, AssignmentNotFound
+from picopg.server.domains.assignments.service import (
+    AssignmentConflict,
+    AssignmentNotFound,
+    AssignmentNotSubmittable,
+)
 from picopg.server.domains.live.runs import LessonError
 from picopg.server.domains.live.service import LiveService
 from picopg.server.domains.review.comments import CommentError
@@ -68,6 +72,7 @@ def _assignment_router(workspace: TeacherWorkspaceService) -> Router:
     router = Router(
         error_map={
             AssignmentError: (400, "assignment.invalid"),
+            AssignmentNotSubmittable: (400, "assignment.not_submittable"),
             AssignmentNotFound: (404, "assignment.not_found"),
             AssignmentConflict: (409, "assignment.conflict"),
         }
@@ -173,6 +178,10 @@ def _lesson_router(live: LiveService) -> Router:
         ]
         req.send_no_store_json(200, {"lessons": lessons})
 
+    def list_taught(req: HttpExchange, _params: Params) -> None:
+        lessons = [run.value() for run in live.taught(_teacher(req))]
+        req.send_no_store_json(200, {"lessons": lessons})
+
     def start(req: HttpExchange, _params: Params) -> None:
         req.send_json(201, {"lesson": live.start(_teacher(req), req.read_json()).value()})
 
@@ -203,6 +212,7 @@ def _lesson_router(live: LiveService) -> Router:
 
     router.get("/api/v1/teacher/lessons", list_running)
     router.post("/api/v1/teacher/lessons", start)
+    router.get("/api/v1/teacher/lessons/taught", list_taught)
     router.get("/api/v1/teacher/lessons/published", list_published)
     router.post("/api/v1/teacher/lessons/published", publish)
     router.get("/api/v1/teacher/lessons/published/{lesson_id}", get_published)

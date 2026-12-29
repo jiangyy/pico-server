@@ -19,6 +19,9 @@ class GitSubmissionTagWriter:
             raise ValueError("playground IDs must be non-empty")
         self._repositories = dict(repositories)
 
+    def accepts(self, playground_id: str) -> bool:
+        return playground_id in self._repositories
+
     def create(
         self,
         *,

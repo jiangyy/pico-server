@@ -125,12 +125,13 @@ class TeacherWorkspaceService:
             raise StudentNotInClassError("student is not in your classes")
         return self._learners.activity(student_id)
 
-    def available_courses(self) -> list[dict[str, str]]:
+    def available_courses(self) -> list[dict[str, object]]:
         return [
             {
                 "playgroundId": release.playground_id,
                 "versionId": release.version_id,
                 "title": release.title or release.playground_id,
+                "assignable": self._assignments.submittable(release.playground_id),
             }
             for release in self._playgrounds.catalog()
         ]

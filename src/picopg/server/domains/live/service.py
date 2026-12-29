@@ -206,16 +206,16 @@ class LiveService:
             self._closed(run_id)
             return ended
 
-    def history(self, teacher: str) -> list[dict]:
+    def taught(self, teacher: str) -> tuple[LessonRun, ...]:
+        """我的班上讲过和正在讲的每一节 Lesson，新的在前。"""
         classes = self._taught(teacher)
+        ordered = sorted(self.runs.all(), key=lambda item: item.started_at, reverse=True)
+        return tuple(run for run in ordered if run.lesson and run.class_id in classes)
+
+    def history(self, teacher: str) -> list[dict]:
         if not self.work:
             return []
-        ordered = sorted(self.runs.all(), key=lambda item: item.started_at, reverse=True)
-        return [
-            run.value()
-            for run in ordered
-            if run.lesson and run.class_id in classes and self.work.has_work(run)
-        ]
+        return [run.value() for run in self.taught(teacher) if self.work.has_work(run)]
 
     def archived(self, teacher: str, run_id: str) -> LessonRun:
         run = self.runs.get(run_id)

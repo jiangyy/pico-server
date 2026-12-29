@@ -104,6 +104,7 @@ class PicoPGHttpServer(ReplicaHttpServer):
             package_adapter=package_adapter,
             ai=ai_services,
             ai_access=ai_access,
+            submittable=submission_tag_writer.accepts if submission_tag_writer else lambda _id: False,
         )
         self.mount(services)
         self.workers = _start_workers(

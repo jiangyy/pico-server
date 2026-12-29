@@ -62,6 +62,7 @@ ROUTES: Mapping[str, tuple[int, int, int, int, int, int]] = {
     "GET /api/v1/teacher/lessons": (401, 200, 200, 200, 401, 200),
     "GET /api/v1/teacher/lessons/{run_id}/work/design": (401, 404, 404, 404, 401, 200),
     "GET /api/v1/teacher/lessons/{run_id}/work/{batch_id}/entries/{index}": (401, 404, 404, 404, 401, 200),
+    "GET /api/v1/teacher/lessons/taught": (401, 200, 200, 200, 401, 200),
     "GET /api/v1/teacher/lessons/work": (401, 200, 200, 200, 401, 200),
     "POST /api/v1/teacher/lessons/{run_id}/resolve": (401, 404, 404, 403, 401, 200),
     "POST /api/v1/teacher/lessons/{run_id}/collect": (401, 404, 404, 403, 401, 200),
@@ -103,6 +104,14 @@ def _record(
     return ReplicatedRecord(record_id_of(log_id, parent, requires, data), log_id, parent, requires, data)
 
 
+class _Tags:
+    def accepts(self, _playground_id: str) -> bool:
+        return True
+
+    def create(self, **_values: object) -> str:
+        return "tag"
+
+
 class School:
     """两个班、一台 Server；ana 班上每样东西都有一份，让每条路由都有真的可给。"""
 
@@ -116,7 +125,7 @@ class School:
         account = PrincipalAccount.create("cleo", "cleo-code")
         self.server = build_server(
             root, port=0, token="operator", principal_sessions=sessions,
-            principal_accounts=[account], ai_access=AiAccess(("ana", "ana-teacher")),
+            principal_accounts=[account], submission_tag_writer=_Tags(), ai_access=AiAccess(("ana", "ana-teacher")),
         )
         self._thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self._thread.start()

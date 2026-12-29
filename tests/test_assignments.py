@@ -15,9 +15,10 @@ from pathlib import Path
 
 from picopg.server.platform.persistence.writer import LogWriter
 from picopg.server.domains.ai.prompt import AiServices
-from picopg.server.bootstrap.app import PicoPGHttpServer
+from picopg.server.bootstrap.app import PicoPGHttpServer, build_server
+from picopg.server.domains.assignments.model import LessonSource
 from picopg.server.domains.assignments.protocol import AssignmentError, feed_log_id
-from picopg.server.domains.assignments.service import AssignmentConflict, AssignmentNotFound, AssignmentService
+from picopg.server.domains.assignments.service import AssignmentConflict, AssignmentNotFound, AssignmentNotSubmittable, AssignmentService
 from picopg.server.domains.auth.model import AuthenticatedReplica, PrincipalSession
 from picopg.server.domains.classroom.roster import ClassRoster, TeachingDirectory
 from picopg.server.platform.persistence.reads import read_all
@@ -30,6 +31,7 @@ from picopg.server.domains.submissions.receipt import counted_at
 from picopg.server.domains.submissions.worker import SubmissionRequestConsumer
 from picopg.server.application.teacher_workspace import assignment_overview
 from picopg.replica import ReplicatedRecord, record_id_of
+from tests.test_app import _package
 from picopg.replica.file_store import FileReplicaLogStore, ReplicaLogFileError
 
 DUE = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)
@@ -45,6 +47,9 @@ def _iso(value: datetime) -> str:
 
 
 class _Tags:
+    def accepts(self, playground_id) -> bool:
+        return playground_id != "nowhere"
+
     def create(self, *, idempotency_key, submission_id, playground_id, revision, source) -> str:
         return f"tag-{submission_id}"
 
@@ -320,6 +325,40 @@ class AssignmentTest(unittest.TestCase):
         )
 
 
+    def test_an_assignment_remembers_the_lesson_it_came_from_only_if_the_class_had_it(self) -> None:
+        taught = LessonSource("l-1", "for", "lesson-v7")
+        self.service = AssignmentService(
+            LogWriter(self.store), _directory, lambda: RELEASES, self.clock,
+            lesson=lambda class_id, run_id: taught if (class_id, run_id) == ("c1", "l-1") else None,
+        )
+        published = self._publish(runId="l-1", closesAt=_iso(DUE))
+        self.assertEqual((published.source, published.version_id, published.lecture_id), (taught, "v1", None))
+        revised = self.service.revise("t1", published.assignment_id, {"title": "改名"})
+        self.assertEqual(revised.source, taught)
+        source = {"runId": "l-1", "lessonId": "for", "versionId": "lesson-v7"}
+        self.assertEqual(dict(read_all(self.store, feed_log_id("s1"))[-1].data["source"]), source)
+        restarted = AssignmentService(LogWriter(self.store), _directory, lambda: RELEASES, self.clock)
+        self.assertEqual(restarted.latest(published.assignment_id).source, taught)
+        with self.assertRaises(AssignmentNotFound):
+            self._publish(runId="l-other", opensAt=_iso(DUE), dueAt=None)
+        # 来源由服务器自己核对出来，不收客户端写好的；没有来源的旧作业照旧。
+        with self.assertRaises(AssignmentError):
+            self._publish(source=source, opensAt=_iso(DUE), dueAt=None)
+        with self.assertRaises(AssignmentError):
+            self.service.revise("t1", published.assignment_id, {"runId": "l-1"})
+        plain = self._publish(opensAt=_iso(DUE), dueAt=None)
+        self.assertIsNone(plain.source)
+        self.assertNotIn("source", read_all(self.store, feed_log_id("s1"))[-1].data)
+
+    def test_a_course_with_nowhere_to_keep_submissions_is_not_assigned(self) -> None:
+        self.service = AssignmentService(
+            LogWriter(self.store), _directory, lambda: RELEASES, self.clock, submittable=lambda playground: playground == "maze",
+        )
+        with self.assertRaises(AssignmentNotSubmittable):
+            self._publish()
+        self.assertEqual(read_all(self.store, feed_log_id("s1")), ())
+
+
 class AssignmentHttpTest(unittest.TestCase):
     def test_teacher_routes_and_the_students_feed_grant(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -385,6 +424,86 @@ class AssignmentHttpTest(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
                 thread.join(timeout=2)
+
+
+def _lesson(title: str) -> dict:
+    return {"id": "for-lesson", "title": title, "slides": [{"id": "p1"}]}
+
+
+class School:
+    """两个班的真服务器：shared 同时在 c1 和 c2；提交由真的 worker 处理。"""
+
+    PEOPLE = ("t1", "t2", "s1", "s2", "shared")
+
+    def __init__(self, case: unittest.TestCase) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        case.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.start()
+        case.addCleanup(self.stop)
+        self.roster("c1", "t1", "s1", "s2", "shared")
+        self.roster("c2", "t2", "shared")
+        for playground in ("hanoi", "maze", "nowhere"):
+            self.server.services.playgrounds.publish(playground, None, "application/zip", _package(playground))
+
+    def start(self) -> None:
+        self.server = build_server(
+            self.root, port=0, token="op", submission_tag_writer=_Tags(),
+            principal_sessions=[PrincipalSession.create(name, "device", name, {}, ["submissions", "drafts"]) for name in self.PEOPLE],
+        )
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = "http://%s:%s" % self.server.server_address
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+    def roster(self, class_id: str, teacher: str, *students: str) -> None:
+        self.server.services.class_rosters.replace(class_id, [teacher], list(students))
+
+    def ask(self, who: str, path: str, body: object | None = None):
+        return _call(self.base, f"/api/v1/{path}", who, "GET" if body is None else "POST", body)
+
+    def assign(self, **fields):
+        return self.ask("t1", "teacher/assignments", {"classId": "c1", "playgroundId": "hanoi", "title": "第一题", **fields})
+
+
+class AssignmentSourceHttpTest(unittest.TestCase):
+    def test_a_lesson_becomes_the_source_only_for_the_class_that_had_it(self) -> None:
+        school = School(self)
+        runs = {}
+        for teacher, class_id in (("t1", "c1"), ("t2", "c2")):
+            status, made = school.ask(teacher, "teacher/lessons", {"classId": class_id, "design": _lesson(class_id)})
+            self.assertEqual(status, 201, made)
+            runs[class_id] = made["lesson"]
+        # 下了课才布置也行；老师挑得到的只有自己班上过的。
+        self.assertEqual(school.ask("t1", f"teacher/lessons/{runs['c1']['runId']}/end", {})[0], 200)
+        taught = school.ask("t1", "teacher/lessons/taught")[1]["lessons"]
+        self.assertEqual([item["runId"] for item in taught], [runs["c1"]["runId"]])
+
+        for run_id in (runs["c2"]["runId"], "l-made-up"):
+            status, refused = school.assign(runId=run_id)
+            self.assertEqual((status, refused["error"]["code"]), (404, "assignment.not_found"))
+        self.assertEqual(school.assign(source={"runId": runs["c1"]["runId"]})[0], 400)
+        status, made = school.assign(runId=runs["c1"]["runId"])
+        self.assertEqual(status, 201, made)
+        lesson = runs["c1"]["lesson"]
+        self.assertEqual(made["assignment"]["source"], {
+            "runId": runs["c1"]["runId"], "lessonId": "for-lesson", "versionId": lesson["versionId"],
+        })
+        current = {item.playground_id: item.version_id for item in school.server.services.playgrounds.catalog()}
+        self.assertEqual(made["assignment"]["versionId"], current["hanoi"])
+        self.assertNotEqual(made["assignment"]["versionId"], lesson["versionId"])
+        self.assertNotIn("lectureId", made["assignment"])
+
+    def test_a_course_without_a_repository_is_marked_and_refused(self) -> None:
+        school = School(self)
+        courses = {item["playgroundId"]: item["assignable"] for item in school.ask("t1", "teacher/courses")[1]["courses"]}
+        self.assertEqual(courses, {"hanoi": True, "maze": True, "nowhere": False})
+        status, refused = school.assign(playgroundId="nowhere")
+        self.assertEqual((status, refused["error"]["code"]), (400, "assignment.not_submittable"))
 
 
 def _call(base: str, path: str, token: str, method: str = "GET", value: object | None = None):

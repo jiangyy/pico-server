@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import datetime, timezone
 
-from picopg.server.domains.assignments.model import AssignmentRevision
+from picopg.server.domains.assignments.model import AssignmentRevision, LessonSource
 from picopg.server.platform.ids import encode_component
 from picopg.server.platform.validation import require_non_blank_text
 from picopg.replica import ReplicatedRecord
@@ -17,7 +17,7 @@ _CLASS_PREFIX = "class/"
 _CLASS_SUFFIX = "/assignments"
 _FIELDS = frozenset((
     "type", "assignmentId", "teacher", "assignees", "playgroundId", "versionId", "lectureId",
-    "title", "instructions", "opensAt", "dueAt", "closesAt", "publishedAt", "ai",
+    "title", "instructions", "opensAt", "dueAt", "closesAt", "publishedAt", "ai", "source",
 ))
 
 
@@ -126,6 +126,17 @@ def decode_published(record: ReplicatedRecord, class_id: str) -> AssignmentRevis
         closes_at=optional_time(data.get("closesAt"), "closesAt"),
         published_at=_text(data.get("publishedAt"), "publishedAt"),
         ai=ai,
+        source=None if data.get("source") is None else _source(data["source"]),
+    )
+
+
+def _source(value: object) -> LessonSource:
+    if not isinstance(value, Mapping):
+        raise AssignmentError("source must be an object")
+    return LessonSource(
+        run_id=_text(value.get("runId"), "source.runId"),
+        lesson_id=_text(value.get("lessonId"), "source.lessonId"),
+        version_id=_text(value.get("versionId"), "source.versionId"),
     )
 
 
@@ -143,6 +154,12 @@ def _task(revision: AssignmentRevision) -> dict[str, object]:
     }
     if revision.lecture_id is not None:
         value["lectureId"] = revision.lecture_id
+    if revision.source is not None:
+        value["source"] = {
+            "runId": revision.source.run_id,
+            "lessonId": revision.source.lesson_id,
+            "versionId": revision.source.version_id,
+        }
     return value
 
 

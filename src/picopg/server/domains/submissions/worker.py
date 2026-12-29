@@ -22,6 +22,8 @@ logger = logging.getLogger("picopg.server.worker")
 
 
 class SubmissionTagWriter(Protocol):
+    def accepts(self, playground_id: str) -> bool: ...
+
     def create(
         self,
         *,

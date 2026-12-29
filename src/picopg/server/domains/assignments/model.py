@@ -7,6 +7,15 @@ from datetime import datetime
 
 
 @dataclass(frozen=True, slots=True)
+class LessonSource:
+    """从哪一次开课布置的。version_id 是那节课讲的那一版 Lesson，和练习自己的版本互不相干。"""
+
+    run_id: str
+    lesson_id: str
+    version_id: str
+
+
+@dataclass(frozen=True, slots=True)
 class AssignmentRevision:
     assignment_id: str
     #: 这份 Revision 在班级作业 Log 里的 Record ID。
@@ -28,6 +37,8 @@ class AssignmentRevision:
     published_at: str
     #: 做这份作业时能不能用 AI；关掉时服务端拒绝这门课的 AI 请求（例如测验）。
     ai: bool = True
+    #: 布置时由服务器核对出来；单独布置的、以及这一项加入之前的作业没有。
+    source: LessonSource | None = None
 
     def accepts(self, at: datetime) -> bool:
         return self.opens_at <= at and not self.closed(at)

@@ -10,7 +10,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 
 from picopg.replica import ReplicatedRecord
-from picopg.server.domains.assignments.model import AssignmentRevision
+from picopg.server.domains.assignments.model import AssignmentRevision, LessonSource
 from picopg.server.domains.assignments.protocol import (
     AssignmentError,
     assigned_data,
@@ -35,7 +35,7 @@ logger = logging.getLogger("picopg.server")
 MAX_TITLE = 120
 MAX_INSTRUCTIONS = 4_000
 _PUBLISH = frozenset((
-    "classId", "playgroundId", "lectureId", "title",
+    "classId", "playgroundId", "lectureId", "runId", "title",
     "instructions", "opensAt", "dueAt", "closesAt", "ai",
 ))
 _REVISE = frozenset(("title", "instructions", "opensAt", "dueAt", "closesAt", "ai"))
@@ -49,6 +49,10 @@ class AssignmentConflict(AssignmentError):
     pass
 
 
+class AssignmentNotSubmittable(AssignmentError):
+    """这门课没有配置提交仓库：布置下去，每个学生交的时候都会失败。"""
+
+
 class AssignmentService:
     def __init__(
         self,
@@ -56,12 +60,18 @@ class AssignmentService:
         directory: Callable[[], TeachingDirectory],
         releases: Callable[[], Iterable[PlaygroundRelease]],
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        *,
+        submittable: Callable[[str], bool] = lambda _playground_id: True,
+        lesson: Callable[[str, str], LessonSource | None] = lambda _class_id, _run_id: None,
     ) -> None:
         self._log = log
         self._store = log.store
         self._directory = directory
         self._releases = releases
         self._clock = clock
+        self.submittable = submittable
+        #: 按班级和 runId 找那次开课；不是这个班的就当没有。
+        self._lesson = lesson
         self._lock = threading.Lock()
         self._projector = LogCursorProjector()
         self._revisions: dict[str, AssignmentRevision] = {}
@@ -89,6 +99,13 @@ class AssignmentService:
         )
         if release is None:
             raise AssignmentError("playground is not published")
+        if not self.submittable(playground_id):
+            raise AssignmentNotSubmittable("this course has no submission repository")
+        source = None
+        if fields.get("runId") is not None:
+            source = self._lesson(class_id, _text(fields["runId"], "runId"))
+            if source is None:
+                raise AssignmentNotFound("this class had no such lesson")
         lecture = fields.get("lectureId")
         now = self._clock()
         revision = _checked(
@@ -110,6 +127,7 @@ class AssignmentService:
                 closes_at=optional_time(fields.get("closesAt"), "closesAt"),
                 published_at=time_value(now) or "",
                 ai=_flag(fields.get("ai", True)),
+                source=source,
             )
         )
         with self._lock:
