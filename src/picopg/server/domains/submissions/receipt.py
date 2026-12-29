@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from picopg.server.domains.assignments.model import AssignmentRevision
@@ -30,9 +31,14 @@ def counted_at(submitted_at: str | None, received: datetime) -> datetime:
 
 
 def judge(
-    request: SubmissionRequest, revision: AssignmentRevision | None, received: datetime
+    request: SubmissionRequest,
+    revision: AssignmentRevision | None,
+    received: datetime,
+    handed_in: Callable[[], bool],
 ) -> dict[str, object]:
-    """按服务器上当前的 Revision 判：改了截止时间，新规则对已经在路上的提交同样生效。"""
+    """按服务器上当前的 Revision 判：改了截止时间，新规则对已经在路上的提交同样生效。
+
+    handed_in 是这个学生在这份作业里有没有被收下过：收下过的，停收以后交的是订正。"""
     if revision is None:
         raise SubmissionRejected("assignment.unknown", "这份作业不存在")
     if request.principal_id not in revision.assignees:
@@ -43,7 +49,7 @@ def judge(
     if received < revision.opens_at:
         raise SubmissionRejected("assignment.not_open", "作业还没开始收")
     at = counted_at(request.submitted_at, received)
-    if revision.closed(at):
+    if revision.closed(at) and not handed_in():
         raise SubmissionRejected("assignment.closed", "作业已经停止收了")
     return {
         "assignment": {"id": revision.assignment_id, "revision": revision.revision},

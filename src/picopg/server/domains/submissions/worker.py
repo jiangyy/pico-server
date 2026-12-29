@@ -12,7 +12,7 @@ from picopg.server.domains.assignments.model import AssignmentRevision
 from picopg.server.domains.assignments.protocol import time_value
 from picopg.server.platform.workers import Retry
 from picopg.server.domains.submissions.arrivals import Arrivals
-from picopg.server.domains.submissions.logs import is_request_log, result_log
+from picopg.server.domains.submissions.logs import is_request_log, request_scope, result_log
 from picopg.server.domains.submissions.protocol import decode_request, read_source
 from picopg.server.domains.submissions.receipt import judge
 from picopg.server.platform.validation import require_non_blank_text
@@ -149,7 +149,12 @@ class SubmissionRequestConsumer:
         submission = decode_request(request)
         receipt: dict[str, object] = {"receivedAt": time_value(received)}
         if submission.assignment_id is not None:
-            receipt.update(judge(submission, self._assignment(submission.assignment_id), received))
+            receipt.update(judge(
+                submission,
+                self._assignment(submission.assignment_id),
+                received,
+                lambda: self._handed_in(submission.principal_id, submission.assignment_id),
+            ))
         source = read_source(self._store, submission)
         tag = self._tags.create(
             idempotency_key=f"{request.log_id}:{request.id}",
@@ -168,6 +173,18 @@ class SubmissionRequestConsumer:
             "tag": tag,
             **receipt,
         }, (submission.revision,))
+
+    def _handed_in(self, principal_id: str, assignment_id: str | None) -> bool:
+        """只认 Server 自己写的回执，这个学生的每台设备都算。"""
+        return any(
+            isinstance(result.data, Mapping)
+            and result.data.get("type") == "submission.completed"
+            and isinstance(accepted := result.data.get("assignment"), Mapping)
+            and accepted.get("id") == assignment_id
+            for log_id in self._store.log_ids()
+            if is_request_log(log_id) and request_scope(log_id)[0] == principal_id
+            for result in read_all(self._store, result_log(log_id))
+        )
 
 
 def _unique(positions: tuple[Position, ...], own_log: str) -> tuple[Position, ...]:

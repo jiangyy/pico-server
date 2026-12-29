@@ -32,7 +32,7 @@ class AssignmentRevision:
     opens_at: datetime
     #: 晚于它算迟交；None 不设截止。
     due_at: datetime | None
-    #: 从它起不再接收；None 一直接收。
+    #: 从它起不再收第一次交的，已经收下过的学生仍能交订正；老师手动停收就是把它改成此刻。None 一直接收。
     closes_at: datetime | None
     published_at: str
     #: 做这份作业时能不能用 AI；关掉时服务端拒绝这门课的 AI 请求（例如测验）。

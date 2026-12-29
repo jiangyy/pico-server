@@ -219,11 +219,9 @@ class AssignmentTest(unittest.TestCase):
         self.assertEqual((on_time.status, on_time.late, on_time.assignment_revision), ("completed", False, published.revision))
         self.assertEqual((late.status, late.late, late.received_at), ("completed", True, "2026-12-01T11:00:00.000Z"))
 
-        closed = DUE + timedelta(days=2)
-        _submit(self.store, "s1", published.assignment_id, closed, "print(2)\n")
-        _submit(self.store, "s3", published.assignment_id, closed)
-        rejected = [item for item in self._judge(closed) if item.status == "failed"]
-        self.assertEqual(sorted(item.code for item in rejected), ["assignment.closed", "assignment.not_assigned"])
+        _submit(self.store, "s3", published.assignment_id, DUE)
+        [rejected] = [item for item in self._judge(DUE) if item.status == "failed"]
+        self.assertEqual(rejected.code, "assignment.not_assigned")
 
     def _worker(self):
         log = LogWriter(self.store)
@@ -250,7 +248,8 @@ class AssignmentTest(unittest.TestCase):
 
         # 之后真正晚到的一条按它自己到的时刻判。
         _submit(self.store, "s1", published.assignment_id, DUE, "print(2)\n")
-        self.assertEqual([item.code for item in self._judge(DUE + timedelta(hours=7)) if item.status == "failed"], ["assignment.closed"])
+        second = max(self._judge(DUE + timedelta(hours=7)), key=lambda item: item.received_at)
+        self.assertEqual((second.status, second.late, second.received_at), ("completed", True, "2026-12-01T15:00:00.000Z"))
 
     def test_an_arrival_that_cannot_be_written_keeps_its_time_until_it_can(self) -> None:
         published = self._publish(closesAt=_iso(DUE + timedelta(minutes=1)))
@@ -277,7 +276,7 @@ class AssignmentTest(unittest.TestCase):
         self.assertEqual(arrivals, ["2026-12-01T07:55:00.000Z", "2026-12-01T13:00:00.000Z"])
         first, second = self._judge(DUE + timedelta(hours=6))
         self.assertEqual((first.status, first.late, first.received_at), ("completed", False, arrivals[0]))
-        self.assertEqual(second.code, "assignment.closed")
+        self.assertEqual((second.status, second.late, second.received_at), ("completed", True, arrivals[1]))
 
     def test_retrying_a_failed_submission_keeps_when_it_was_first_seen(self) -> None:
         published = self._publish()
@@ -324,6 +323,61 @@ class AssignmentTest(unittest.TestCase):
             [("s1", "submitted", 1), ("s2", "missing", 0)],
         )
 
+
+    def _hand_in(self, student: str, assignment_id: str, at: datetime, source: str):
+        """提交并立刻判：返回这个学生最后收到的那一份。"""
+        _submit(self.store, student, assignment_id, at, source)
+        return max((item for item in self._judge(at) if item.principal_id == student), key=lambda item: item.submitted_at)
+
+    def test_after_closing_only_students_already_handed_in_may_correct(self) -> None:
+        published = self._publish(closesAt=_iso(DUE + timedelta(days=1)))
+        on_time = self._hand_in("s1", published.assignment_id, DUE - timedelta(minutes=5), "print(1)\n")
+        self.assertEqual((on_time.status, on_time.late), ("completed", False))
+        closed = DUE + timedelta(days=2)
+        corrected = self._hand_in("s1", published.assignment_id, closed, "print(2)\n")
+        self.assertEqual((corrected.status, corrected.assignment_id), ("completed", published.assignment_id))
+        never = self._hand_in("s2", published.assignment_id, closed, "print(1)\n")
+        self.assertEqual((never.status, never.code), ("failed", "assignment.closed"))
+        # 被拒的那次不算交过：再交一次还是不收。
+        again = self._hand_in("s2", published.assignment_id, closed + timedelta(minutes=1), "print(3)\n")
+        self.assertEqual(again.code, "assignment.closed")
+
+    def test_handing_in_one_assignment_does_not_open_another_that_closed(self) -> None:
+        first = self._publish(closesAt=_iso(DUE))
+        self._hand_in("s1", first.assignment_id, DUE - timedelta(hours=1), "print(1)\n")
+        second = self._publish(opensAt=_iso(DUE), dueAt=_iso(DUE + timedelta(hours=1)), closesAt=_iso(DUE + timedelta(hours=2)))
+        after = DUE + timedelta(hours=5)
+        self.assertEqual(self._hand_in("s1", second.assignment_id, after, "print(2)\n").code, "assignment.closed")
+        self.assertEqual(self._hand_in("s1", first.assignment_id, after + timedelta(minutes=1), "print(2)\n").status, "completed")
+        # 不带作业的提交也不算交过这份作业。
+        self._hand_in("s2", None, DUE - timedelta(hours=1), "print(1)\n")
+        self.assertEqual(self._hand_in("s2", first.assignment_id, after, "print(2)\n").code, "assignment.closed")
+
+    def test_a_correction_from_another_device_after_a_restart_still_counts(self) -> None:
+        published = self._publish(closesAt=_iso(DUE))
+        self._hand_in("s1", published.assignment_id, DUE - timedelta(hours=1), "print(1)\n")
+        self.store = FileReplicaLogStore(Path(self.temporary.name) / "replica")
+        self.service = AssignmentService(LogWriter(self.store), _directory, lambda: RELEASES, self.clock)
+        [first] = read_all(self.store, "principal/s1/submission/device/requests")
+        phone = "principal/s1/submission/phone/requests"
+        at = DUE + timedelta(days=1)
+        self.store.append(phone, None, (_record(phone, None, first.requires, {
+            **first.data, "submissionId": "from-phone", "submittedAt": _iso(at),
+        }),))
+        self.assertEqual({item.submission_id: item.status for item in self._judge(at)}["from-phone"], "completed")
+
+    def test_closing_by_hand_is_the_same_as_closing_on_time(self) -> None:
+        published = self._publish(closesAt=None)
+        self._hand_in("s1", published.assignment_id, DUE - timedelta(hours=1), "print(1)\n")
+        self.clock.now = DUE - timedelta(minutes=40)
+        self.service.revise("t1", published.assignment_id, {"closesAt": _iso(self.clock.now)})
+        corrected = self._hand_in("s1", published.assignment_id, DUE - timedelta(minutes=30), "print(2)\n")
+        self.assertEqual((corrected.status, corrected.late), ("completed", False), "still before the due time")
+        self.assertEqual(self._hand_in("s2", published.assignment_id, DUE - timedelta(minutes=30), "x=1\n").code, "assignment.closed")
+        # 重开以后第一次交的又收了，过了截止算迟交。
+        self.service.revise("t1", published.assignment_id, {"closesAt": _iso(DUE + timedelta(days=3))})
+        late = self._hand_in("s2", published.assignment_id, DUE + timedelta(days=2), "x=2\n")
+        self.assertEqual((late.status, late.late), ("completed", True))
 
     def test_an_assignment_remembers_the_lesson_it_came_from_only_if_the_class_had_it(self) -> None:
         taught = LessonSource("l-1", "for", "lesson-v7")
